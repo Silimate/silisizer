@@ -46,6 +46,42 @@ sta::silisize -least -wns workdir
 cells are resized) so a downstream flow can back-annotate SPEED==2 runs. Failure to
 create that file is a hard error.
 
+Insert buffers on the wires of data nets that still fail setup, usually after
+`silisize`:
+
+```tcl
+sta::insert_buffers workdir buffer_cell
+```
+
+It needs clocks and a SPEF read without `-keep_capacitive_coupling`. `buffer_cell` is a
+buffer from a loaded Liberty file. The plan takes its delay, and the delay of every driving
+cell, as one number for each edge, as in scalar tables, and wire delays as Elmore delays;
+drivers whose delay depends on their load are planned pessimistically. These nets are left
+alone:
+
+- clock nets, nets a top-level port drives, and nets with several drivers or ports;
+- nets whose RC is not a tree that reaches every pin, or that includes pin caps;
+- nets with a wire that `set_disable_timing` disables;
+- nets with a hierarchical pin or net that a `-through` exception names;
+- nets with any pin that a case analysis or `set_logic_zero`, `one` or `dc` sets.
+
+Placed cells do not move, and each buffer goes halfway along a wire segment. Each
+failing net first gets the fewest buffers that make it meet setup or, if none do, the
+buffers that give its worst path the most slack, even if a path that met setup ends up
+late. Buffers that help little are then left out: a net may end 1% slower than that,
+counting its cell and its longest wire delay, unless its slack is within 10% of the worst.
+The buffers stay in the loaded design, and `workdir/data/inserted_buffers.tsv` lists them,
+one row each:
+
+| Column | Meaning |
+|---|---|
+| `Module`, `Instance` | the module the buffer is in and its name there |
+| `Cell` | `buffer_cell` |
+| `Net` | path name of the net it splits |
+| `Resistor` | the number of the `*RES` segment it sits halfway along |
+
+The file has only a header when no buffer helps. Failure to write it is a hard error.
+
 # Local Building
 
 ## macOS

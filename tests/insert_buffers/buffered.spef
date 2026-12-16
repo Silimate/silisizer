@@ -1,0 +1,95 @@
+*SPEF "IEEE 1481-1998"
+*DESIGN "top"
+*DATE "0"
+*VENDOR "0"
+*PROGRAM "0"
+*VERSION "0"
+*DESIGN_FLOW "PIN_CAP NONE"
+*DIVIDER /
+*DELIMITER :
+*BUS_DELIMITER [ ]
+*T_UNIT 1 PS
+*C_UNIT 1 FF
+*R_UNIT 1 OHM
+*L_UNIT 1 HENRY
+
+*D_NET clk 20
+*CONN
+*P clk I
+*I r1:CK I
+*I r2:CK I
+*CAP
+1 clk 5
+2 r1:CK 10
+3 r2:CK 5
+*RES
+1 clk r1:CK 4000
+2 r1:CK r2:CK 4000
+*END
+
+*D_NET q 6
+*CONN
+*I r1:Q O
+*I tbuf_2:A I
+*CAP
+1 r1:Q 3
+2 tbuf_2:A 3
+*RES
+1 r1:Q tbuf_2:A 2000
+*END
+
+*D_NET tbuf_2_net 18
+*CONN
+*I tbuf_2:Y O
+*I c/u1:A I
+*CAP
+1 tbuf_2:Y 3
+2 tbuf_2_net:1 9
+3 c/u1:A 6
+*RES
+1 tbuf_2:Y tbuf_2_net:1 2000
+2 tbuf_2_net:1 c/u1:A 4000
+*END
+
+*D_NET tbuf_1_net 4
+*CONN
+*I c/u1:Y O
+*I tbuf_0:A I
+*CAP
+1 c/u1:Y 2
+2 tbuf_0:A 2
+*RES
+1 c/u1:Y tbuf_0:A 2000
+*END
+
+*D_NET tbuf_0_net 10
+*CONN
+*I tbuf_0:Y O
+*I c/u2:A I
+*I tbuf_1:A I
+*CAP
+1 tbuf_0:Y 2
+2 tbuf_0_net:1 5
+3 c/u2:A 1
+4 tbuf_1:A 2
+*RES
+1 tbuf_0:Y tbuf_0_net:1 2000
+4 tbuf_0_net:1 c/u2:A 1000
+2 tbuf_0_net:1 tbuf_1:A 2000
+*END
+
+*D_NET z 18
+*CONN
+*I tbuf_1:Y O
+*I g1:A I
+*P z O
+*CAP
+1 tbuf_1:Y 2
+2 z:2 7
+3 z 4
+4 g1:A 5
+*RES
+2 tbuf_1:Y z:2 2000
+3 z:2 z 4000
+5 z:2 g1:A 3000
+*END

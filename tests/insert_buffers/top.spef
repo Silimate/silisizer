@@ -1,0 +1,62 @@
+*SPEF "IEEE 1481-1998"
+*DESIGN "top"
+*DATE "0"
+*VENDOR "0"
+*PROGRAM "0"
+*VERSION "0"
+*DESIGN_FLOW "PIN_CAP NONE"
+*DIVIDER /
+*DELIMITER :
+*BUS_DELIMITER [ ]
+*T_UNIT 1 PS
+*C_UNIT 1 FF
+*R_UNIT 1 OHM
+*L_UNIT 1 HENRY
+
+*D_NET clk 20
+*CONN
+*P clk I
+*I r1:CK I
+*I r2:CK I
+*CAP
+1 clk 5
+2 r1:CK 10
+3 r2:CK 5
+*RES
+1 clk r1:CK 4000
+2 r1:CK r2:CK 4000
+*END
+
+*D_NET q 24
+*CONN
+*I r1:Q O
+*I c/u1:A I
+*CAP
+1 r1:Q 6
+2 q:1 12
+3 c/u1:A 6
+*RES
+1 r1:Q q:1 4000
+2 q:1 c/u1:A 4000
+*END
+
+*D_NET z 32
+*CONN
+*I c/u1:Y O
+*I c/u2:A I
+*I g1:A I
+*P z O
+*CAP
+1 c/u1:Y 4
+2 z:1 9
+3 z:2 9
+4 z 4
+5 c/u2:A 1
+6 g1:A 5
+*RES
+1 c/u1:Y z:1 4000
+2 z:1 z:2 4000
+3 z:2 z 4000
+4 z:1 c/u2:A 1000
+5 z:2 g1:A 3000
+*END
