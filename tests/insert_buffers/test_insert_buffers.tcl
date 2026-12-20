@@ -122,9 +122,10 @@ load_design [write_work top.v [string map {"output z" "inout z"} [read_text top.
 sta::insert_buffers $workdir BUF
 check [expr {[lsearch [kept] z:*] < 0}] "a net with two drivers: [kept]"
 
-# A buffer on m and one on n speed x up by 0.3 and 0.1 ps, too little to keep them. The one on n
-# stays if y fails without it, and both stay if x is near the worst slack.
-foreach {y_delay z_delay buffers} {0 189 {}  42.1 189 {n:2}  0 110.5 {m:1 n:2}} {
+# m's buffer saves x 11.6 ps and always stays. n's buffer on resistor 2 saves it 0.55 ps, more than
+# the search's 0.35 ps allowance but less than the trim's 0.71, which counts n's long wire to u3. It
+# stays only if y fails without it, or if x is near the worst slack.
+foreach {y_delay z_delay buffers} {-60 189 {m:1}  -31.1 189 {m:1 n:2}  -60 126 {m:1 n:2}} {
     insert_weak weak.v weak.spef $y_delay $z_delay
     set what "output delays $y_delay $z_delay"
     check [expr {[kept] eq $buffers}] "$what: [kept]"
@@ -151,19 +152,19 @@ append inner "module top (input clk, input a, input b, output x, output y, outpu
 set inner_spef [string map {"*D_NET m" "*D_NET w/m" "*D_NET n" "*D_NET w/n" "n:1" "w/n:1" \
                                 "u0:" "w/u0:" "u1:" "w/u1:" "u2:" "w/u2:" "u3:" "w/u3:"} \
                     [read_text weak.spef]]
-insert_weak [write_work inner.v $inner] [write_work inner.spef $inner_spef] 0 110.5
+insert_weak [write_work inner.v $inner] [write_work inner.spef $inner_spef] -60 126
 check [expr {[read_lines $tsv] eq [list $header \
     "inner\ttbuf_0\tBUF\tw/m\t1" \
     "inner\ttbuf_1\tBUF\tw/n\t2"]}] "buffers in a module: [read_lines $tsv]"
 
 # Each of these leaves n alone: only a tree that reaches every pin can be split and rebuilt
 foreach {what map} {
-    "a load its wire does not reach" {"3 n:1 u3:A 0.001\n" ""}
-    "a pin missing from the RC" {"*I u3:A I\n" "" "4 u3:A 0.5\n" "" "3 n:1 u3:A 0.001\n" ""}
-    "a loop" {"3 n:1 u3:A 0.001\n" "3 n:1 u3:A 0.001\n4 u2:A u3:A 100000\n"}
+    "a load its wire does not reach" {"3 n:1 u3:A 60000\n" ""}
+    "a pin missing from the RC" {"*I u3:A I\n" "" "4 u3:A 0.5\n" "" "3 n:1 u3:A 60000\n" ""}
+    "a loop" {"3 n:1 u3:A 60000\n" "3 n:1 u3:A 60000\n4 u2:A u3:A 100000\n"}
     "a node off the tree" {"4 u3:A 0.5\n" "4 u3:A 0.5\n5 n:2 0.3\n"}
 } {
-    insert_weak weak.v [write_work edited.spef [string map $map [read_text weak.spef]]] 0 110.5
+    insert_weak weak.v [write_work edited.spef [string map $map [read_text weak.spef]]] -60 126
     check [expr {[kept] eq {m:1}}] "$what: [kept]"
 }
 
@@ -174,8 +175,8 @@ read_spef -pin_cap_included top.spef
 sta::insert_buffers $workdir BUF
 check [expr {[kept] eq {}}] "a SPEF that includes pin caps: [kept]"
 
-# n's buffer on resistor 4 helps x, the worst path. d's weak buffer goes, which y can afford, but x
-# must not end slower for it.
+# n's second buffer, on resistor 4, saves x, the worst path, 0.44 ps. d's buffer saves y 0.6 ps and
+# goes, which d's long wire to w lets y afford, but x must not end slower for it.
 sta::clear_sta
 load_design side.v side.spef 100
 set_output_delay 46.25 -clock clk [get_ports x]

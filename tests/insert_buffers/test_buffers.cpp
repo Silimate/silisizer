@@ -91,40 +91,53 @@ static BufferedNet randomTree(std::mt19937& random, std::vector<double>& require
 
 static void testSearch() {
   const BufferModel buffer{.delay = {10e-12, 11e-12}, .load = 5e-16};
+  const double cell = 50e-12;
   std::mt19937 random(1);
   int met = 0;
+  int relaxed = 0;
   for (int tree = 0; tree < 2000; tree++) {
     std::vector<double> required;
     BufferedNet net = randomTree(random, required);
-    double best = -1;
-    double best_fewest = -1;
-    size_t fewest = net.nodes.size();
+    std::vector<std::vector<int>> choices;  // every set of cuts that leaves the joins whole
+    std::vector<double> slacks;
     for (int choice = 0; choice < 1 << (net.nodes.size() - 1); choice++) {
       net.cuts = cutsOf(net, choice);
       if (cutsAJoin(net))
         continue;
-      const double slack = worstSlack(net, required, buffer);
-      best = std::max(best, slack);
-      if (slack >= 0 && net.cuts.size() < fewest) {
-        fewest = net.cuts.size();
-        best_fewest = slack;
-      } else if (net.cuts.size() == fewest) {
-        best_fewest = std::max(best_fewest, slack);
-      }
+      choices.push_back(net.cuts);
+      slacks.push_back(worstSlack(net, required, buffer));
     }
-    net.cuts = findCuts(net, required, buffer).cuts;
+    const double best = std::ranges::max(slacks);
+    // The least slack to keep: setup or, if no cuts meet it, the best slack less 1% of the cell's
+    // delay and of the critical path's, the earliest required time less that slack
+    double floor = std::min(0.0, best - TIME_ROUNDING);
+    if (best < 0)
+      floor -= 0.01 * (cell + std::ranges::min(required) - best);
+    size_t best_cuts = net.nodes.size();  // the fewest cuts that give the best slack
+    size_t fewest = net.nodes.size();
+    double most = -INFINITY;
+    for (size_t i = 0; i < choices.size(); i++) {
+      if (slacks[i] >= best - TIME_ROUNDING)
+        best_cuts = std::min(best_cuts, choices[i].size());
+      if (slacks[i] < floor)
+        continue;
+      if (choices[i].size() < fewest)
+        most = -INFINITY;
+      fewest = std::min(fewest, choices[i].size());
+      if (choices[i].size() == fewest)
+        most = std::max(most, slacks[i]);
+    }
+    net.cuts = findCuts(net, required, buffer, cell).cuts;
     const double slack = worstSlack(net, required, buffer);
     const std::string name = "tree " + std::to_string(tree);
     check(!cutsAJoin(net), name + ": a join is cut");
-    if (best >= 0) {
-      met++;
-      check(net.cuts.size() == fewest, name + ": fewest buffers");
-      check(std::abs(slack - best_fewest) < TIME_ROUNDING, name + ": most slack for that many");
-    } else {
-      check(std::abs(slack - best) < TIME_ROUNDING, name + ": best slack");
-    }
+    check(net.cuts.size() == fewest, name + ": fewest buffers to keep that slack");
+    check(std::abs(slack - most) < TIME_ROUNDING, name + ": most slack for that many");
+    met += best >= 0;
+    relaxed += best < 0 && net.cuts.size() < best_cuts;
   }
   check(met > 200 && met < 1800, "trees should cover both outcomes");
+  check(relaxed > 40, "trees should save buffers with the allowance");
 }
 
 // A star where a cut helps every branch, so the driver keeps a choice for every count
@@ -135,15 +148,25 @@ static void testManyBranches() {
     net.nodes.push_back({.load = (2 + i * 0.01f) * 1e-15f, .ohms = 30000});
   const std::vector<double> required(net.nodes.size(), 0);
   const BufferModel buffer{.delay = {10e-12, 11e-12}, .load = 5e-16};
-  // The slowest branch is best cut, and so is every branch slower uncut than it is then
+  const double cell = 100e-12;
+  // The slowest branch is best cut, and with every load required at 0 the allowance is 1% of its
+  // delay and the cell's
   const BufferedNet::Node& last = net.nodes.back();
   const double best = -(last.ohms / 2 * (last.load + buffer.load) + 11e-12);
+  const double least = best - 0.01 * (cell - best);
+  // Every branch slower uncut than that is cut, and the slowest left uncut sets the slack
   size_t cuts = 0;
-  for (const BufferedNet::Node& node : net.nodes)
-    cuts += node.ohms * node.load > -best;
-  const Option option = findCuts(net, required, buffer);
-  check(std::abs(option.slack - best) < TIME_ROUNDING, "many branches: the best slack");
-  check(option.cuts.size() == cuts, "many branches: the fewest buffers for it");
+  double slack = best;
+  for (const BufferedNet::Node& node : net.nodes) {
+    const double delay = static_cast<double>(node.ohms) * node.load;
+    if (delay > -least)
+      cuts++;
+    else
+      slack = std::min(slack, -delay);
+  }
+  const Option option = findCuts(net, required, buffer, cell);
+  check(std::abs(option.slack - slack) < TIME_ROUNDING, "many branches: the slack");
+  check(option.cuts.size() == cuts, "many branches: the fewest buffers within the allowance");
 }
 
 // A cut on a wire whose cap is not spread with its resistance must leave no node cap negative.

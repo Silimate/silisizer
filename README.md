@@ -67,9 +67,10 @@ alone:
 
 Placed cells do not move, and each buffer goes halfway along a wire segment. Each
 failing net first gets the fewest buffers that make it meet setup or, if none do, the
-buffers that give its worst path the most slack, even if a path that met setup ends up
-late. Buffers that help little are then left out: a net may end 1% slower than that,
-counting its cell and its longest wire delay, unless its slack is within 10% of the worst.
+fewest whose slack is at most 1% of its cell delay and its delay to the critical load
+below the most slack any buffers give, even if a path that met setup ends up late.
+Buffers that help little are then left out: a net may end 1% slower than that, counting
+its cell and its longest wire delay, unless its slack is within 10% of the worst.
 The buffers stay in the loaded design, and `workdir/data/inserted_buffers.tsv` lists them,
 one row each:
 

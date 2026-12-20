@@ -186,24 +186,26 @@ static std::vector<Choice> search(const BufferedNet& net, const std::vector<doub
 }
 
 Option findCuts(const BufferedNet& net, const std::vector<double>& required,
-                const BufferModel& buffer) {
+                const BufferModel& buffer, double cell) {
   std::vector<CutStep> cut_steps;
   // Load and slack alone keep few choices: the last has the most slack any cuts give
   const Choice most = search(net, required, buffer, false, SIZE_MAX, -INFINITY, cut_steps).back();
-  // With the count, only choices that can still meet setup matter or, if none can, that can get
-  // that slack; slack only falls towards the driver, so they can be dropped at any node. Fewer
-  // cuts keep fewer choices, so to meet setup counts up to 0, 1, 3, 7 and so on are tried first.
-  const double least_slack = std::min(0.0, most.slack - TIME_ROUNDING);
+  // Setup if it can be met, else that slack less 1% of the driver's delay and of the critical
+  // path's, taken as the earliest required time less that slack
+  double least_slack = std::min(0.0, most.slack - TIME_ROUNDING);
+  if (most.slack < 0)
+    least_slack -= ALLOWED_LOSS * (cell + std::ranges::min(required) - most.slack);
+  // With the count, only choices with that slack matter; slack only falls towards the driver, so
+  // the rest can be dropped at any node. Fewer cuts keep fewer choices, so counts up to 0, 1, 3, 7
+  // and so on are tried first.
   std::vector<Choice> choices;
-  for (size_t most_cuts = most.slack < 0 ? most.count : 0; choices.empty();
-       most_cuts = std::min(2 * most_cuts + 1, most.count))
+  for (size_t most_cuts = 0; choices.empty(); most_cuts = std::min(2 * most_cuts + 1, most.count))
     choices = search(net, required, buffer, true, most_cuts, least_slack, cut_steps);
 
-  // In order of count: until one meets setup take more slack at any count, then only at its count
+  // The fewest cuts, with the most slack at that count
   Choice best = choices[0];
   for (const Choice& choice : choices) {
-    if (choice.slack > best.slack + TIME_ROUNDING &&
-        (best.slack < 0 || choice.count == best.count))
+    if (choice.count == best.count && choice.slack > best.slack + TIME_ROUNDING)
       best = choice;
   }
   // Its steps backwards, so that each cut comes before the cuts below it
@@ -428,8 +430,9 @@ class BufferPlanner : public sta::RequiredVisitor {
         editor_(editor),
         constrained_(constrainedDrivers(sta)) {}
 
-  // Choose each late net's cuts: the fewest that meet setup, else the most slack. With `trim`,
-  // choose again with the fewest buffers that keep each net about as fast.
+  // Choose each late net's cuts: the fewest that meet setup, else the fewest that come within an
+  // allowance of the most slack. With `trim`, choose again with the fewest buffers that keep each
+  // net about as fast.
   void walk(bool trim) {
     trim_ = trim;
     sta_->findRequireds();
@@ -486,10 +489,8 @@ class BufferPlanner : public sta::RequiredVisitor {
     return worst;
   }
 
-  // How much slower the trim may leave a net
-  double allowedLoss(sta::Vertex* driver, const BufferedNet& net) {
-    if (late_slack_[driver] <= worst_ * (1 - WORST_BAND))
-      return 0;
+  // The driving cell's slowest delay
+  double cellDelay(sta::Vertex* driver) const {
     const size_t late = sta_->cmdScene()->dcalcAnalysisPtIndex(sta::MinMax::max());
     double cell = 0;
     sta::VertexInEdgeIterator edges(driver, graph_);
@@ -498,6 +499,13 @@ class BufferPlanner : public sta::RequiredVisitor {
       for (const sta::TimingArc* arc : edge->timingArcSet()->arcs())
         cell = std::max<double>(cell, sta::delayAsFloat(graph_->arcDelay(edge, arc, late)));
     }
+    return cell;
+  }
+
+  // How much slower the trim may leave a net
+  double allowedLoss(sta::Vertex* driver, const BufferedNet& net, double cell) {
+    if (late_slack_[driver] <= worst_ * (1 - WORST_BAND))
+      return 0;
     // Either edge would do to size a 1% allowance
     const std::vector<double> wire = wireDelays(net, editor_.model(), sta::RiseFall::fall());
     return ALLOWED_LOSS * (cell + std::ranges::max(wire));
@@ -518,7 +526,8 @@ class BufferPlanner : public sta::RequiredVisitor {
     if (trim_ ? net.cuts.empty() : net.nodes.empty())
       return false;
 
-    const double loss = trim_ ? allowedLoss(driver, net) + TIME_ROUNDING : 0;
+    const double cell = cellDelay(driver);
+    const double loss = trim_ ? allowedLoss(driver, net, cell) + TIME_ROUNDING : 0;
     const size_t late = sta_->cmdScene()->dcalcAnalysisPtIndex(sta::MinMax::max());
     std::vector<double> required(net.nodes.size(), INFINITY);
     for (const auto& [edge, n] : net.loads) {
@@ -536,9 +545,8 @@ class BufferPlanner : public sta::RequiredVisitor {
       if (trim_ && late_slack_.contains(load))
         required[n] += loss - std::min(worstSlack(load), 0.0);
     }
-    const Option best = findCuts(net, required, editor_.model());
-    // The search charges a buffer's slower edge and thins its options on a big net, so it can fall
-    // short of the cuts the net has
+    const Option best = findCuts(net, required, editor_.model(), cell);
+    // The search charges a buffer's slower edge, so it can fall short of the cuts the net has
     if (best.slack < (trim_ ? 0 : slack) || best.cuts == net.cuts)
       return false;
     net.cuts = best.cuts;
