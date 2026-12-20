@@ -47,37 +47,55 @@ namespace silisizer {
 // sits just above it so float rounding cannot let one through
 const float MIN_CUT_OHMS = 0.0011;
 
-// Most options a node keeps, which bounds the search's time on nets with many branches
-const size_t MAX_OPTIONS = 400;
-
 // How much slower a net may end to save buffers, as a part of its cell and wire delay
 const double ALLOWED_LOSS = 0.01;
 
 // Nets whose slack is within this part of the worst slack may not end slower
 const double WORST_BAND = 0.1;
 
-// Drop an option when one kept before it has no more buffers or load and no less slack. Load
-// counts as delay through `ohms`, the wire from the driver. Past MAX_OPTIONS both tests loosen.
-static void prune(std::vector<Option>& options, double ohms) {
-  // Fewest buffers first, then least load, then most slack
-  std::sort(options.begin(), options.end(), [](const Option& a, const Option& b) {
-    return std::make_tuple(a.cuts.size(), a.load, b.slack) <
-           std::make_tuple(b.cuts.size(), b.load, a.slack);
+// A step in the cuts that options share: the cuts before it, then its own cut or the cuts after it.
+struct CutStep {
+  int before;
+  int node;
+  int after;
+};
+
+// One way to buffer the wire below a node, as the wire above it sees it, with `count` cuts. Until
+// `settle` gives it a step of its own, `cuts` is the step it would take.
+struct Choice {
+  double load;
+  double slack;
+  size_t count;
+  CutStep cuts;
+};
+
+// Drop the choices another beats: no more load and no less slack and, when `counted`, no more
+// buffers. Load counts as delay through `ohms`, the wire from the driver, so with none it does not.
+// Choices with more than `most_cuts` cuts or less than `least_slack` slack go too.
+static void prune(std::vector<Choice>& choices, double ohms, bool counted, size_t most_cuts,
+                  double least_slack) {
+  std::erase_if(choices, [&](const Choice& choice) {
+    return choice.count > most_cuts || choice.slack < least_slack;
   });
-  double tolerance = 0;
-  do {
-    size_t kept = 0;
-    for (Option& option : options) {
-      bool worse = false;
-      for (size_t i = 0; i < kept && !worse; i++)
-        worse = ohms * (options[i].load - option.load) <= tolerance &&
-                options[i].slack + tolerance >= option.slack;
-      if (!worse)
-        std::swap(options[kept++], option);
-    }
-    options.resize(kept);
-    tolerance = std::max(2 * tolerance, 1e-14);
-  } while (options.size() > MAX_OPTIONS);
+  // Fewest buffers first when counted, then least load, then most slack
+  std::sort(choices.begin(), choices.end(), [&](const Choice& a, const Choice& b) {
+    return std::make_tuple(counted ? a.count : 0, a.load, b.slack, a.count) <
+           std::make_tuple(counted ? b.count : 0, b.load, a.slack, b.count);
+  });
+  // The most slack kept so far at or below each load, rising with the load
+  std::map<double, double> steps;
+  size_t kept = 0;
+  for (Choice& choice : choices) {
+    const double load = ohms > 0 ? choice.load : 0;
+    auto above = steps.upper_bound(load);
+    if (above != steps.begin() && std::prev(above)->second >= choice.slack)
+      continue;
+    while (above != steps.end() && above->second <= choice.slack)
+      above = steps.erase(above);
+    steps[load] = choice.slack;
+    std::swap(choices[kept++], choice);
+  }
+  choices.resize(kept);
 }
 
 std::vector<double> wireDelays(const BufferedNet& net, const BufferModel& buffer,
@@ -101,58 +119,108 @@ std::vector<double> wireDelays(const BufferedNet& net, const BufferModel& buffer
   return delays;
 }
 
-Option findCuts(const BufferedNet& net, const std::vector<double>& required,
-                const BufferModel& buffer) {
+// Gives each choice a step for its cuts, only now that it is kept, so the choices made from it
+// share them.
+static void settle(std::vector<Choice>& choices, std::vector<CutStep>& cut_steps) {
+  for (Choice& choice : choices) {
+    CutStep& cuts = choice.cuts;
+    if (cuts.node < 0 && (cuts.before < 0 || cuts.after < 0)) {
+      cuts = {.before = std::max(cuts.before, cuts.after), .node = -1, .after = -1};
+    } else {
+      cut_steps.push_back(cuts);
+      cuts = {.before = static_cast<int>(cut_steps.size() - 1), .node = -1, .after = -1};
+    }
+  }
+}
+
+// The driver's choices for the whole wire, pruned at each node as `prune` says. New cuts go in
+// `cut_steps`.
+static std::vector<Choice> search(const BufferedNet& net, const std::vector<double>& required,
+                                  const BufferModel& buffer, bool counted, size_t most_cuts,
+                                  double least_slack, std::vector<CutStep>& cut_steps) {
   const double buffer_delay = std::ranges::max(buffer.delay);  // one edge is searched: the slower
-  std::vector<std::vector<Option>> options;
+  std::vector<std::vector<Choice>> choices;
   std::vector<double> ohms{0};  // from the driver
   for (size_t n = 0; n < net.nodes.size(); n++) {
-    options.push_back({{.load = net.nodes[n].load, .slack = required[n], .cuts = {}}});
+    choices.push_back(
+        {{.load = net.nodes[n].load, .slack = required[n], .count = 0, .cuts = {-1, -1, -1}}});
     if (n > 0)
       ohms.push_back(ohms[net.nodes[n].parent] + net.nodes[n].ohms);
   }
 
-  // Children come first. A node's options, with and without a cut above it, join its parent's.
+  // Children come first. A node's choices, with and without a cut above it, join its parent's.
   for (int n = net.nodes.size() - 1; n > 0; n--) {
     const BufferedNet::Node& node = net.nodes[n];
-    std::vector<Option> above;
-    for (const Option& option : options[n]) {
-      above.push_back({.load = option.load,
-                       .slack = option.slack - node.ohms * option.load,
-                       .cuts = option.cuts});
+    std::vector<Choice> above;
+    for (const Choice& choice : choices[n]) {
+      above.push_back({.load = choice.load,
+                       .slack = choice.slack - node.ohms * choice.load,
+                       .count = choice.count,
+                       .cuts = choice.cuts});
       if (node.ohms < MIN_CUT_OHMS)
         continue;
       above.push_back({.load = buffer.load,
-                       .slack = option.slack - node.ohms / 2 * (option.load + buffer.load) -
+                       .slack = choice.slack - node.ohms / 2 * (choice.load + buffer.load) -
                                 buffer_delay,
-                       .cuts = option.cuts});
-      above.back().cuts.push_back(n);
+                       .count = choice.count + 1,
+                       .cuts = {.before = choice.cuts.before, .node = n, .after = -1}});
     }
-    options[n] = {};
-    prune(above, ohms[node.parent]);
+    choices[n] = {};
+    prune(above, ohms[node.parent], counted, most_cuts, least_slack);
+    settle(above, cut_steps);
 
-    std::vector<Option> joined;
-    for (const Option& a : options[node.parent]) {
-      for (const Option& b : above) {
+    std::vector<Choice> joined;
+    for (const Choice& a : choices[node.parent]) {
+      for (const Choice& b : above) {
         joined.push_back({.load = a.load + b.load,
                           .slack = std::min(a.slack, b.slack),
-                          .cuts = a.cuts});
-        joined.back().cuts.insert(joined.back().cuts.end(), b.cuts.begin(), b.cuts.end());
+                          .count = a.count + b.count,
+                          .cuts = {.before = a.cuts.before, .node = -1, .after = b.cuts.before}});
       }
     }
-    prune(joined, ohms[node.parent]);
-    options[node.parent] = std::move(joined);
+    prune(joined, ohms[node.parent], counted, most_cuts, least_slack);
+    settle(joined, cut_steps);
+    choices[node.parent] = std::move(joined);
   }
+  return std::move(choices[0]);
+}
+
+Option findCuts(const BufferedNet& net, const std::vector<double>& required,
+                const BufferModel& buffer) {
+  std::vector<CutStep> cut_steps;
+  // Load and slack alone keep few choices: the last has the most slack any cuts give
+  const Choice most = search(net, required, buffer, false, SIZE_MAX, -INFINITY, cut_steps).back();
+  // With the count, only choices that can still meet setup matter or, if none can, that can get
+  // that slack; slack only falls towards the driver, so they can be dropped at any node. Fewer
+  // cuts keep fewer choices, so to meet setup counts up to 0, 1, 3, 7 and so on are tried first.
+  const double least_slack = std::min(0.0, most.slack - TIME_ROUNDING);
+  std::vector<Choice> choices;
+  for (size_t most_cuts = most.slack < 0 ? most.count : 0; choices.empty();
+       most_cuts = std::min(2 * most_cuts + 1, most.count))
+    choices = search(net, required, buffer, true, most_cuts, least_slack, cut_steps);
 
   // In order of count: until one meets setup take more slack at any count, then only at its count
-  Option best = options[0][0];
-  for (const Option& option : options[0]) {
-    if (option.slack > best.slack + TIME_ROUNDING &&
-        (best.slack < 0 || option.cuts.size() == best.cuts.size()))
-      best = option;
+  Choice best = choices[0];
+  for (const Choice& choice : choices) {
+    if (choice.slack > best.slack + TIME_ROUNDING &&
+        (best.slack < 0 || choice.count == best.count))
+      best = choice;
   }
-  std::ranges::reverse(best.cuts);  // each cut before the cuts below it
-  return best;
+  // Its steps backwards, so that each cut comes before the cuts below it
+  Option option{.load = best.load, .slack = best.slack, .cuts = {}};
+  std::vector<std::pair<int, int>> todo{{best.cuts.before, -1}};  // a step to unroll, or a cut
+  while (!todo.empty()) {
+    const auto [step, node] = todo.back();
+    todo.pop_back();
+    if (node >= 0) {
+      option.cuts.push_back(node);
+    } else if (step >= 0) {
+      todo.push_back({cut_steps[step].before, -1});
+      todo.push_back({-1, cut_steps[step].node});
+      todo.push_back({cut_steps[step].after, -1});
+    }
+  }
+  return option;
 }
 
 BufferEditor::BufferEditor(Silisizer* sta, sta::LibertyCell* cell)

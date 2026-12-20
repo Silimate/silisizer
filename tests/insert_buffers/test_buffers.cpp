@@ -127,7 +127,7 @@ static void testSearch() {
   check(met > 200 && met < 1800, "trees should cover both outcomes");
 }
 
-// A star where a cut helps every branch, so the driver keeps more options than MAX_OPTIONS
+// A star where a cut helps every branch, so the driver keeps a choice for every count
 static void testManyBranches() {
   BufferedNet net;
   net.nodes.push_back({.load = 1e-15f});
