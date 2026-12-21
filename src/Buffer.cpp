@@ -44,9 +44,6 @@
 
 namespace silisizer {
 
-// Pins at one place joined with 0.001 ohm are no wire to cut
-const float MIN_CUT_OHMS = 0.0011;
-
 // Share of its cell and wire delay a net may lose to save buffers
 const double ALLOWED_LOSS = 0.01;
 
@@ -177,7 +174,7 @@ static std::vector<Choice> search(const BufferedNet& net, const std::vector<doub
       // Uncut choices keep their order
       above.push_back(choice);
       above.back().slack -= node.ohms * choice.load;
-      if (node.ohms < MIN_CUT_OHMS || choice.count >= most_cuts)
+      if (choice.count >= most_cuts)
         continue;
       const Choice cut{
           .load = buffer.load,

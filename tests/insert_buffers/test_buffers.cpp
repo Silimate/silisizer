@@ -65,15 +65,7 @@ static double worstSlack(const BufferedNet& net, const std::vector<double>& requ
   return worst;
 }
 
-static bool cutsAJoin(const BufferedNet& net) {
-  for (int n : net.cuts) {
-    if (net.nodes[n].ohms < 1)
-      return true;
-  }
-  return false;
-}
-
-// A made-up tree of up to 9 segments, some of them joins with no length that must not be cut.
+// A made-up tree of up to 9 segments, some of them joins with no length.
 static BufferedNet randomTree(std::mt19937& random, std::vector<double>& required) {
   BufferedNet net;
   const int count = 2 + random() % 9;
@@ -98,12 +90,10 @@ static void testSearch() {
   for (int tree = 0; tree < 2000; tree++) {
     std::vector<double> required;
     BufferedNet net = randomTree(random, required);
-    std::vector<std::vector<int>> choices;  // every set of cuts that leaves the joins whole
+    std::vector<std::vector<int>> choices;  // every set of cuts
     std::vector<double> slacks;
     for (int choice = 0; choice < 1 << (net.nodes.size() - 1); choice++) {
       net.cuts = cutsOf(net, choice);
-      if (cutsAJoin(net))
-        continue;
       choices.push_back(net.cuts);
       slacks.push_back(worstSlack(net, required, buffer));
     }
@@ -130,7 +120,6 @@ static void testSearch() {
     net.cuts = findCuts(net, required, buffer, cell).cuts;
     const double slack = worstSlack(net, required, buffer);
     const std::string name = "tree " + std::to_string(tree);
-    check(!cutsAJoin(net), name + ": a join is cut");
     check(net.cuts.size() == fewest, name + ": fewest buffers to keep that slack");
     check(std::abs(slack - most) < TIME_ROUNDING, name + ": most slack for that many");
     met += best >= 0;
