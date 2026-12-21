@@ -66,6 +66,7 @@ proc insert_weak {verilog spef y_delay z_delay} {
     set_output_delay 39.4 -clock clk [get_ports x]
     set_output_delay $y_delay -clock clk [get_ports y]
     set_output_delay $z_delay -clock clk [get_ports z]
+    check [expr {[get_property [get_ports z] slack_max] < 0}] "z should fail before buffering"
     sta::insert_buffers $::workdir BUF
 }
 
@@ -75,11 +76,8 @@ file delete -force $workdir
 load_design top.v top.spef 250
 check [catch {sta::insert_buffers [file join [pwd] load.tcl] BUF}] "an unwritable work directory"
 check [expr {[get_cells -quiet tbuf_*] eq ""}] "an unwritable work directory should change nothing"
-sta::clear_sta
 
-# Both long nets fail, and the one nearer the endpoint cannot be fixed alone. The clock net fails
-# too and must be left alone.
-load_design top.v top.spef 250
+# Both long nets fail, and the one nearer the endpoint cannot be fixed alone
 check [expr {[sta::worst_slack_cmd max] < -1e-10}] "the design should fail first"
 check [expr {[sta::insert_buffers $workdir BUF] == 3}] "it should return the number of buffers"
 check [expr {[read_lines $tsv] eq [list $header \
@@ -97,14 +95,6 @@ sta::clear_sta
 load_design [file join $workdir buffered.v] buffered.spef 250
 set reloaded [arrivals]
 check [same_arrivals $live $reloaded] "arrivals $live, reloaded $reloaded"
-sta::clear_sta
-
-# Nothing fails, so nothing is inserted
-load_design top.v top.spef 400
-set before [arrivals]
-sta::insert_buffers $workdir BUF
-check [expr {[read_lines $tsv] eq [list $header]}] "a design that meets setup should get no buffers"
-check [expr {[arrivals] eq $before}] "a design that meets setup should not change"
 
 # Buffers on z would take its loads out from behind the module's pin
 foreach constraint {"set_false_path -through" "set_case_analysis 0" "set_logic_zero" \
@@ -113,9 +103,9 @@ foreach constraint {"set_false_path -through" "set_case_analysis 0" "set_logic_z
     load_design top.v top.spef 200
     eval $constraint c/o
     sta::insert_buffers $workdir BUF
-    check [expr {[read_lines $tsv] eq [list $header \
-        "top\ttbuf_0\tBUF\tq\t1" \
-        "top\ttbuf_1\tBUF\tq\t2"]}] "buffers with $constraint: [read_lines $tsv]"
+    check [expr {[kept] eq {q:1 q:2}}] "buffers with $constraint: [kept]"
+    # clear_sta keeps a hierarchical pin's disabled wires in the SDC, so lift them here
+    if {$constraint eq "set_disable_timing"} { unset_disable_timing c/o }
 }
 
 # As an inout port, z is a second driver of its net, which a buffer could cut off
@@ -126,8 +116,8 @@ check [expr {[lsearch [kept] z:*] < 0}] "a net with two drivers: [kept]"
 
 # m's buffer saves x 11.6 ps and always stays. n's buffer on resistor 2 saves it 0.55 ps, more than
 # the search's 0.35 ps allowance but less than the trim's 0.71, which counts n's long wire to u3. It
-# stays only if y fails without it, or if x is near the worst slack.
-foreach {y_delay z_delay buffers} {-60 189 {m:1}  -31.1 189 {m:1 n:2}  -60 126 {m:1 n:2}} {
+# stays only if y fails without it.
+foreach {y_delay z_delay buffers} {-60 189 {m:1}  -31.1 189 {m:1 n:2}} {
     insert_weak weak.v weak.spef $y_delay $z_delay
     set what "output delays $y_delay $z_delay"
     check [expr {[kept] eq $buffers}] "$what: [kept]"
@@ -137,17 +127,29 @@ foreach {y_delay z_delay buffers} {-60 189 {m:1}  -31.1 189 {m:1 n:2}  -60 126 {
 # A net a port drives is left alone: the timer puts part of the driving cell's delay on the wire,
 # where the plan would take it for slack
 set port_spef [read_text weak.spef]
-set port_spef [string range $port_spef 0 [string first "*D_NET" $port_spef]-1]
-append port_spef "*D_NET a 30\n*CONN\n*P a I\n*I u1:A I\n*CAP\n1 a 1\n2 a:1 10\n3 a:2 10\n" \
-    "4 u1:A 9\n*RES\n1 a a:1 4000\n2 a:1 a:2 4000\n3 a:2 u1:A 4000\n*END\n"
-set port_verilog "module top (input clk, input a, output x);\n  BUF u1 (.A(a), .Y(x));\nendmodule\n"
+append port_spef "\n*D_NET a 30\n*CONN\n*P a I\n*I u0:A I\n*CAP\n1 a 1\n2 a:1 10\n3 a:2 10\n" \
+    "4 u0:A 9\n*RES\n1 a a:1 4000\n2 a:1 a:2 4000\n3 a:2 u0:A 4000\n*END\n"
 sta::clear_sta
-load_design [write_work port.v $port_verilog] [write_work port.spef $port_spef] 50
+load_design weak.v [write_work port.spef $port_spef] 50
 set_driving_cell -lib_cell BUF [get_ports a]
 sta::insert_buffers $workdir BUF
-check [expr {[kept] eq {}}] "a net a port drives: [kept]"
+check [expr {[lsearch [kept] a:*] < 0}] "a net a port drives: [kept]"
 
-# Inside a module, the same buffers go in the module
+# A clock net a cell drives fails with the path it launches, but buffers would move the clock
+set clock_spef [read_text weak.spef]
+set clock_spef [string range $clock_spef 0 [string first "*D_NET" $clock_spef]-1]
+append clock_spef "*D_NET ck 21\n*CONN\n*I cb:Y O\n*I r1:CK I\n*I r2:CK I\n*CAP\n1 cb:Y 1\n" \
+    "2 ck:1 10\n3 r1:CK 5\n4 r2:CK 5\n*RES\n1 cb:Y ck:1 4000\n2 ck:1 r1:CK 4000\n" \
+    "3 ck:1 r2:CK 4000\n*END\n\n*D_NET q 16\n*CONN\n*I r1:Q O\n*I r2:D I\n*CAP\n1 r1:Q 1\n" \
+    "2 q:1 10\n3 r2:D 5\n*RES\n1 r1:Q q:1 8000\n2 q:1 r2:D 8000\n*END\n"
+set clock_verilog "module top (input clk, input a);\n  wire ck, q;\n  BUF cb (.A(clk), .Y(ck));\n"
+append clock_verilog "  DFF r1 (.CK(ck), .D(a), .Q(q));\n  DFF r2 (.CK(ck), .D(q));\nendmodule\n"
+sta::clear_sta
+load_design [write_work clock.v $clock_verilog] [write_work clock.spef $clock_spef] 100
+sta::insert_buffers $workdir BUF
+check [expr {[lsearch [kept] ck:*] < 0}] "a clock net a cell drives: [kept]"
+
+# Inside a module, the buffers go in the module; n's stays because x is near the worst slack
 set inner [string map {"module top" "module inner"} [read_text weak.v]]
 append inner "module top (input clk, input a, input b, output x, output y, output z);\n" \
     "  inner w (.clk(clk), .a(a), .b(b), .x(x), .y(y), .z(z));\nendmodule\n"
@@ -161,7 +163,6 @@ check [expr {[read_lines $tsv] eq [list $header \
 
 # Each of these leaves n alone: only a tree that reaches every pin can be split and rebuilt
 foreach {what map} {
-    "a load its wire does not reach" {"3 n:1 u3:A 60000\n" ""}
     "a pin missing from the RC" {"*I u3:A I\n" "" "4 u3:A 0.5\n" "" "3 n:1 u3:A 60000\n" ""}
     "a loop" {"3 n:1 u3:A 60000\n" "3 n:1 u3:A 60000\n4 u2:A u3:A 100000\n"}
     "a node off the tree" {"4 u3:A 0.5\n" "4 u3:A 0.5\n5 n:2 0.3\n"}

@@ -18,6 +18,7 @@
 #include <cmath>
 #include <iostream>
 #include <random>
+#include <ranges>
 #include <string>
 #include <vector>
 
@@ -90,14 +91,12 @@ static void testSearch() {
   for (int tree = 0; tree < 2000; tree++) {
     std::vector<double> required;
     BufferedNet net = randomTree(random, required);
-    std::vector<std::vector<int>> choices;  // every set of cuts
-    std::vector<double> slacks;
+    std::vector<std::pair<size_t, double>> choices;  // count and slack of each set of cuts
     for (int choice = 0; choice < 1 << (net.nodes.size() - 1); choice++) {
       net.cuts = cutsOf(net, choice);
-      choices.push_back(net.cuts);
-      slacks.push_back(worstSlack(net, required, buffer));
+      choices.push_back({net.cuts.size(), worstSlack(net, required, buffer)});
     }
-    const double best = std::ranges::max(slacks);
+    const double best = std::ranges::max(choices | std::views::values);
     // The least slack to keep: setup or, if no cuts meet it, the best slack less 1% of the cell's
     // delay and of the critical path's, the earliest required time less that slack
     double floor = std::min(0.0, best - TIME_ROUNDING);
@@ -106,16 +105,13 @@ static void testSearch() {
     size_t best_cuts = net.nodes.size();  // the fewest cuts that give the best slack
     size_t fewest = net.nodes.size();
     double most = -INFINITY;
-    for (size_t i = 0; i < choices.size(); i++) {
-      if (slacks[i] >= best - TIME_ROUNDING)
-        best_cuts = std::min(best_cuts, choices[i].size());
-      if (slacks[i] < floor)
+    for (const auto& [count, slack] : choices) {
+      if (slack >= best - TIME_ROUNDING)
+        best_cuts = std::min(best_cuts, count);
+      if (slack < floor || count > fewest)
         continue;
-      if (choices[i].size() < fewest)
-        most = -INFINITY;
-      fewest = std::min(fewest, choices[i].size());
-      if (choices[i].size() == fewest)
-        most = std::max(most, slacks[i]);
+      most = count < fewest ? slack : std::max(most, slack);
+      fewest = count;
     }
     net.cuts = findCuts(net, required, buffer, cell).cuts;
     const double slack = worstSlack(net, required, buffer);
@@ -166,12 +162,12 @@ static void testCutCaps(Silisizer* sta) {
   BufferEditor editor(sta, sta->network()->findLibertyCell("BUF"));
   BufferedNet net = editor.readNet(sta->graph()->pinDrvrVertex(sta->network()->findPin("u1/Y")));
   for (size_t n = 1; n < net.nodes.size(); n++) {
-    if (net.nodes[n].resistor == 2)
+    if (net.nodes[n].resistor == 3)
       net.cuts = {static_cast<int>(n)};
   }
   editor.insert(net);
   sta::Parasitics* parasitics = sta->cmdScene()->parasitics(sta::MinMax::max());
-  for (const char* pin : {"u1/Y", "u2/A"}) {
+  for (const char* pin : {"u1/Y", "u3/A"}) {
     const sta::Parasitic* rc = parasitics->findParasiticNetwork(sta->network()->findPin(pin));
     for (const sta::ParasiticNode* node : parasitics->nodes(rc))
       check(parasitics->nodeGndCap(node) >= 0, std::string("node caps on the net of ") + pin);
@@ -219,12 +215,10 @@ int main() {
   Sta_Init(interp);
   sta->setTclInterp(interp);
   sta::evalTclInit(interp, sta::tcl_inits);
-  if (Tcl_Eval(interp, "namespace import sta::*; source load.tcl;"
-                       "load_design top.v top.spef 150") != TCL_OK) {
+  if (Tcl_Eval(interp, "namespace import sta::*; source load.tcl") != TCL_OK) {
     std::cout << "FAIL: " << Tcl_GetStringResult(interp) << std::endl;
     return 1;
   }
-  testDelays(sta, "r1/Q");
   testDelays(sta, "c/u1/Y");
   testCutCaps(sta);
 

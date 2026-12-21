@@ -1,6 +1,7 @@
+# clear_sta keeps libraries, so the tests read theirs once
+read_liberty insert_buffers.lib
 # Load the small design these tests share, with the given clock period in ps
 proc load_design {verilog spef period} {
-    read_liberty insert_buffers.lib
     read_verilog $verilog
     link_design top
     if {$spef ne ""} { read_spef $spef }

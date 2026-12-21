@@ -2,9 +2,6 @@ library (insert_buffers) {
   delay_model : table_lookup;
   time_unit : "1ps";
   capacitive_load_unit (1, ff);
-  voltage_unit : "1V";
-  current_unit : "1mA";
-  pulling_resistance_unit : "1kohm";
   cell (BUF) {
     pin (A) { direction : input; capacitance : 0.5; }
     pin (Y) {
