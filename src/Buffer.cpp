@@ -76,18 +76,17 @@ static void prune(std::vector<Choice>& choices, const std::vector<size_t>& ends,
   // Merge the runs two by two, in rounds of doubling width
   for (size_t w = 1; w < ends.size(); w *= 2) {
     for (size_t r = w; r < ends.size(); r += 2 * w) {
-      std::inplace_merge(choices.begin() + (r > w ? ends[r - w - 1] : 0),
-                         choices.begin() + ends[r - 1],
-                         choices.begin() + ends[std::min(r + w, ends.size()) - 1],
-                         before);
+      std::inplace_merge(
+          choices.begin() + (r > w ? ends[r - w - 1] : 0),
+          choices.begin() + ends[r - 1],
+          choices.begin() + ends[std::min(r + w, ends.size()) - 1], before);
     }
   }
-  // Most slack at or below each load: `steps` for fewer cuts, `front` with this count
+  // Most slack at each load or less: `steps` for fewer cuts, `front` with these
   std::vector<std::pair<double, double>> steps, front;
   size_t count = SIZE_MAX, at = 0, kept = 0;
   for (Choice& choice : choices) {
-    if (choice.slack < least_slack)
-      continue;
+    if (choice.slack < least_slack) continue;
     if ((counted ? choice.count : 0) != count) {
       // The steps past the last count's loads finish its front
       for (; at < steps.size(); at++) {
@@ -107,22 +106,20 @@ static void prune(std::vector<Choice>& choices, const std::vector<size_t>& ends,
         front.push_back(steps[at]);
     }
     // An earlier choice with no more load and cuts and no less slack beats it
-    if (!front.empty() && front.back().second >= choice.slack)
-      continue;
-    if (!front.empty() && front.back().first == load)
-      front.pop_back();
+    if (!front.empty() && front.back().second >= choice.slack) continue;
+    if (!front.empty() && front.back().first == load) front.pop_back();
     front.push_back({load, choice.slack});
     choices[kept++] = choice;
   }
   choices.resize(kept);
 }
 
-std::vector<double> wireDelays(const BufferedNet& net, const BufferModel& buffer,
+std::vector<double> wireDelays(const BufferedNet& net,
+                               const BufferModel& buffer,
                                const sta::RiseFall* rf) {
   std::vector<bool> cut(net.nodes.size());
-  for (int n : net.cuts)
-    cut[n] = true;
-  std::vector<double> below(net.nodes.size());  // the load up to the next buffers
+  for (int n : net.cuts) cut[n] = true;
+  std::vector<double> below(net.nodes.size());  // load up to the next buffers
   for (int n = net.nodes.size() - 1; n > 0; n--) {
     below[n] += net.nodes[n].load;
     below[net.nodes[n].parent] += cut[n] ? buffer.load : below[n];
@@ -132,14 +129,16 @@ std::vector<double> wireDelays(const BufferedNet& net, const BufferModel& buffer
     const BufferedNet::Node& node = net.nodes[n];
     // A cut's near half drives the buffer, and its far half the wire below
     delays[n] = delays[node.parent] +
-                (cut[n] ? node.ohms / 2 * (buffer.load + below[n]) + buffer.delay[rf->index()]
+                (cut[n] ? node.ohms / 2 * (buffer.load + below[n]) +
+                              buffer.delay[rf->index()]
                         : node.ohms * below[n]);
   }
   return delays;
 }
 
 // Gives each kept choice a step, which the choices built from it share
-static void settle(std::vector<Choice>& choices, std::vector<CutStep>& cut_steps) {
+static void settle(std::vector<Choice>& choices,
+                   std::vector<CutStep>& cut_steps) {
   for (Choice& choice : choices) {
     CutStep& step = choice.step;
     // With no cut of its own and cuts on one side at most, it shares that step
@@ -153,14 +152,17 @@ static void settle(std::vector<Choice>& choices, std::vector<CutStep>& cut_steps
 }
 
 // The driver's choices for the whole wire; new steps go in `cut_steps`
-static std::vector<Choice> search(const BufferedNet& net, const std::vector<double>& required,
-                                  const BufferModel& buffer, bool counted, size_t most_cuts,
-                                  double least_slack, std::vector<CutStep>& cut_steps) {
+static std::vector<Choice> search(const BufferedNet& net,
+                                  const std::vector<double>& required,
+                                  const BufferModel& buffer, bool counted,
+                                  size_t most_cuts, double least_slack,
+                                  std::vector<CutStep>& cut_steps) {
   // Both edges are charged the slower one's delay
   const double buffer_delay = std::ranges::max(buffer.delay);
   std::vector<std::vector<Choice>> choices;
   for (size_t n = 0; n < net.nodes.size(); n++)
-    choices.push_back({{.load = net.nodes[n].load, .slack = required[n], .count = 0}});
+    choices.push_back(
+        {{.load = net.nodes[n].load, .slack = required[n], .count = 0}});
 
   // Children come before parents; the lists keep their memory between nodes
   std::vector<Choice> above, buffered, joined;
@@ -169,19 +171,20 @@ static std::vector<Choice> search(const BufferedNet& net, const std::vector<doub
     const BufferedNet::Node& node = net.nodes[n];
     above.clear();
     buffered.clear();
-    const std::vector<Choice> below = std::move(choices[n]);  // freed after this node
+    // Freed once this node is done
+    const std::vector<Choice> below = std::move(choices[n]);
     for (const Choice& choice : below) {
       // Uncut choices keep their order
       above.push_back(choice);
       above.back().slack -= node.ohms * choice.load;
-      if (choice.count >= most_cuts)
-        continue;
-      const Choice cut{
-          .load = buffer.load,
-          .slack = choice.slack - node.ohms / 2 * (choice.load + buffer.load) - buffer_delay,
-          .count = choice.count + 1,
-          .step = {.before = choice.step.before, .node = n}};
-      // Cut choices all have the buffer's load, so the most slack per count stays
+      if (choice.count >= most_cuts) continue;
+      const Choice cut{.load = buffer.load,
+                       .slack = choice.slack -
+                                node.ohms / 2 * (choice.load + buffer.load) -
+                                buffer_delay,
+                       .count = choice.count + 1,
+                       .step = {.before = choice.step.before, .node = n}};
+      // Cut choices all load the buffer, so the most slack per count stays
       if (buffered.empty() || (counted && buffered.back().count != cut.count))
         buffered.push_back(cut);
       else if (cut.slack > buffered.back().slack)
@@ -189,39 +192,42 @@ static std::vector<Choice> search(const BufferedNet& net, const std::vector<doub
     }
     const size_t unbuffered = above.size();
     above.insert(above.end(), buffered.begin(), buffered.end());
-    prune(above, {unbuffered, above.size()}, node.parent > 0, counted, least_slack);
+    prune(above, {unbuffered, above.size()}, node.parent > 0, counted,
+          least_slack);
     settle(above, cut_steps);
     std::vector<Choice>& parent = choices[node.parent];
     // A side with no choices leaves none at the driver
-    if (above.empty() || parent.empty())
-      return {};
+    if (above.empty() || parent.empty()) return {};
 
     // Each count of the outer side gives one sorted run, so it has fewer counts
-    const bool by_parent =
-        counted && parent.back().count - parent[0].count <= above.back().count - above[0].count;
+    const bool by_parent = counted && parent.back().count - parent[0].count <=
+                                          above.back().count - above[0].count;
     const std::vector<Choice>& outer = by_parent ? parent : above;
     const std::vector<Choice>& inner = by_parent ? above : parent;
     joined.clear();
     ends.clear();
     for (size_t i0 = 0, i1 = 0; i0 < outer.size(); i0 = i1) {
-      while (i1 < outer.size() && (!counted || outer[i1].count == outer[i0].count))
+      while (i1 < outer.size() &&
+             (!counted || outer[i1].count == outer[i0].count))
         i1++;
       for (size_t j0 = 0, j1 = 0; j0 < inner.size(); j0 = j1) {
         if (outer[i0].count + inner[j0].count > most_cuts)
           break;  // the inner side's later runs have more cuts
-        while (j1 < inner.size() && (!counted || inner[j1].count == inner[j0].count))
+        while (j1 < inner.size() &&
+               (!counted || inner[j1].count == inner[j0].count))
           j1++;
-        // Both runs rise in load and slack: pair each with the first of as much slack
+        // Runs rise in load and slack: pair each with the first as slack
         for (size_t i = i0, j = j0; i < i1 && j < j1;) {
           const Choice& x = outer[i];
           const Choice& y = inner[j];
           // `a` is the parent's on either side, so the cuts keep one order
           const Choice& a = by_parent ? x : y;
           const Choice& b = by_parent ? y : x;
-          joined.push_back({.load = a.load + b.load,
-                            .slack = std::min(a.slack, b.slack),
-                            .count = a.count + b.count,
-                            .step = {.before = a.step.before, .after = b.step.before}});
+          joined.push_back(
+              {.load = a.load + b.load,
+               .slack = std::min(a.slack, b.slack),
+               .count = a.count + b.count,
+               .step = {.before = a.step.before, .after = b.step.before}});
           i += x.slack <= y.slack;
           j += y.slack <= x.slack;
         }
@@ -239,21 +245,25 @@ Option findCuts(const BufferedNet& net, const std::vector<double>& required,
                 const BufferModel& buffer, double cell, double wanted) {
   std::vector<CutStep> cut_steps;
   // A count-blind pass keeps few choices; its last has the most slack of any
-  const Choice most = search(net, required, buffer, false, SIZE_MAX, -INFINITY, cut_steps).back();
+  const Choice most =
+      search(net, required, buffer, false, SIZE_MAX, -INFINITY, cut_steps)
+          .back();
   // No cuts if even the most slack misses `wanted`
-  if (most.slack < wanted)
-    return {.slack = most.slack};
-  // Meet setup if any cuts can, else come within the allowance of the most slack
+  if (most.slack < wanted) return {.slack = most.slack};
+  // Meet setup if any cuts can, else come within the allowance of the best
   double least_slack = std::min(0.0, most.slack - TIME_ROUNDING);
   // The critical delay is the earliest required time less the most slack
   if (most.slack < 0)
-    least_slack -= ALLOWED_LOSS * (cell + std::ranges::min(required) - most.slack);
+    least_slack -=
+        ALLOWED_LOSS * (cell + std::ranges::min(required) - most.slack);
   // Slack only falls towards the driver, so passes drop choices under the floor
   // Fewer cuts keep fewer choices, so bounds of 0, 1, 3, 7, ... cuts come first
   std::vector<Choice> choices;
-  for (size_t most_cuts = 0; choices.empty(); most_cuts = std::min(2 * most_cuts + 1, most.count)) {
+  for (size_t most_cuts = 0; choices.empty();
+       most_cuts = std::min(2 * most_cuts + 1, most.count)) {
     cut_steps.clear();  // only the last pass's steps are read
-    choices = search(net, required, buffer, true, most_cuts, least_slack, cut_steps);
+    choices =
+        search(net, required, buffer, true, most_cuts, least_slack, cut_steps);
   }
 
   // The fewest cuts, with the most slack for that many beyond rounding
@@ -268,11 +278,9 @@ Option findCuts(const BufferedNet& net, const std::vector<double>& required,
   while (!todo.empty()) {
     const int step = todo.back();
     todo.pop_back();
-    if (step < 0)
-      continue;
+    if (step < 0) continue;
     // A cut's step has no cuts after it, so its own cut comes first
-    if (cut_steps[step].node >= 0)
-      option.cuts.push_back(cut_steps[step].node);
+    if (cut_steps[step].node >= 0) option.cuts.push_back(cut_steps[step].node);
     todo.push_back(cut_steps[step].before);
     todo.push_back(cut_steps[step].after);
   }
@@ -284,14 +292,16 @@ static float pinLoad(const sta::Scene* scene, const sta::Pin* pin) {
   float load = 0;
   for (const sta::RiseFall* rf : sta::RiseFall::range()) {
     float pin_cap = 0, wire_cap = 0, fanout = 0;
-    scene->sdc()->pinCaps(pin, rf, scene, sta::MinMax::max(), pin_cap, wire_cap, fanout);
+    scene->sdc()->pinCaps(pin, rf, scene, sta::MinMax::max(), pin_cap, wire_cap,
+                          fanout);
     load = std::max(load, pin_cap + wire_cap);
   }
   return load;
 }
 
 // The net in `inst` that a new port, named as `outer` is, joins to `outer`
-static sta::Net* punch(Silisizer* sta, sta::Instance* inst, sta::Net* outer, bool output) {
+static sta::Net* punch(Silisizer* sta, sta::Instance* inst, sta::Net* outer,
+                       bool output) {
   sta::NetworkReader* network = sta->networkReader();
   const std::string name = network->name(outer);
   sta::Cell* cell = network->cell(inst);
@@ -299,25 +309,26 @@ static sta::Net* punch(Silisizer* sta, sta::Instance* inst, sta::Net* outer, boo
   if (port)
     return network->findNet(inst, name);  // made for an earlier pin of the part
   port = network->makePort(cell, name);
-  network->setDirection(port, output ? sta::PortDirection::output() : sta::PortDirection::input());
+  network->setDirection(port, output ? sta::PortDirection::output()
+                                     : sta::PortDirection::input());
   sta::Net* inner = sta->makeNet(name.c_str(), inst);
   sta->connectPin(inst, port, outer);
   network->makeTerm(network->findPin(inst, port), inner);
   return inner;
 }
 
-// Unhooks a child's net that has no pins left from its port, and so on up; with no
-// pins inside, no wire or RC runs through the port, so only the network changes
+// Unhooks emptied child nets from their ports; no wire or RC runs through them
 static void unlink(Silisizer* sta, sta::Net* net, const sta::Instance* owner) {
   sta::NetworkReader* network = sta->networkReader();
   while (network->instance(net) != owner) {
     sta::NetPinIterator* pins = network->pinIterator(net);
     sta::NetTermIterator* terms = network->termIterator(net);
-    sta::Pin* port = !pins->hasNext() && terms->hasNext() ? network->pin(terms->next()) : nullptr;
+    sta::Pin* port = !pins->hasNext() && terms->hasNext()
+                         ? network->pin(terms->next())
+                         : nullptr;
     delete pins;
     delete terms;
-    if (!port)
-      return;
+    if (!port) return;
     net = network->net(port);
     network->disconnectPin(port);
   }
@@ -334,7 +345,8 @@ BufferEditor::BufferEditor(Silisizer* sta, sta::LibertyCell* cell)
     for (const sta::TimingArc* arc : arcs->arcs()) {
       // One delay per edge, at zero slew and load, exact for scalar tables
       float delay, slew;
-      arc->gateModel(sta->cmdScene(), sta::MinMax::max())->gateDelay(nullptr, 0, 0, delay, slew);
+      arc->gateModel(sta->cmdScene(), sta::MinMax::max())
+          ->gateDelay(nullptr, 0, 0, delay, slew);
       model_.delay[arc->toEdge()->asRiseFall()->index()] = delay;
     }
   }
@@ -342,21 +354,23 @@ BufferEditor::BufferEditor(Silisizer* sta, sta::LibertyCell* cell)
 
 BufferedNet BufferEditor::readNet(sta::Vertex* driver) const {
   const sta::Parasitic* rc = parasitics_->findParasiticNetwork(driver->pin());
-  sta::ParasiticNode* root = rc ? parasitics_->findParasiticNode(rc, driver->pin()) : nullptr;
-  // Pin caps in the RC would count twice, and a buffer could cut another driver off
+  sta::ParasiticNode* root =
+      rc ? parasitics_->findParasiticNode(rc, driver->pin()) : nullptr;
+  // Pin caps in the RC would count twice; a buffer could cut off another driver
   if (!root || parasitics_->includesPinCaps(rc) ||
       network_->drivers(parasitics_->net(rc))->size() > 1)
     return {};
   BufferedNet net{.net = const_cast<sta::Net*>(parasitics_->net(rc))};
 
   // Walk the tree out from the driver
-  sta::ParasiticNodeResistorMap touching = parasitics_->parasiticNodeResistorMap(rc);
+  sta::ParasiticNodeResistorMap touching =
+      parasitics_->parasiticNodeResistorMap(rc);
   std::vector<sta::ParasiticNode*> walk{root};
   std::unordered_map<const sta::ParasiticNode*, int> index{{root, 0}};
   net.nodes.emplace_back();
   int ports = 0;
   for (size_t n = 0; n < walk.size(); n++) {
-    BufferedNet::Node& node = net.nodes[n];  // filled before the pushes can move it
+    BufferedNet::Node& node = net.nodes[n];  // filled before pushes move it
     node.pin = parasitics_->pin(walk[n]);
     node.cap = parasitics_->nodeGndCap(walk[n]);
     node.load = node.cap + (node.pin ? pinLoad(sta_->cmdScene(), node.pin) : 0);
@@ -380,10 +394,10 @@ BufferedNet BufferEditor::readNet(sta::Vertex* driver) const {
   sta::VertexOutEdgeIterator edges(driver, graph);
   while (edges.hasNext()) {
     sta::Edge* edge = edges.next();
-    if (!edge->isWire())
-      continue;
-    // A load off the tree can't be rebuilt; a buffer would revive a disabled wire
-    auto load = index.find(parasitics_->findParasiticNode(rc, edge->to(graph)->pin()));
+    if (!edge->isWire()) continue;
+    // A load off the tree can't be rebuilt; a buffer would revive a cut wire
+    auto load =
+        index.find(parasitics_->findParasiticNode(rc, edge->to(graph)->pin()));
     if (load == index.end() || sta_->cmdSdc()->isDisabledConstraint(edge))
       return {};
     net.loads.emplace_back(edge, load->second);
@@ -400,9 +414,9 @@ std::vector<sta::Instance*> BufferEditor::insert(const BufferedNet& net) {
   for (int n : net.cuts) {
     // A name no instance has, whose net name is free too
     std::string name;
-    do
-      name = "tbuf_" + std::to_string(next_name_++);
-    while (network_->findChild(parent, name) || network_->findNet(parent, name + "_net"));
+    do name = "tbuf_" + std::to_string(next_name_++);
+    while (network_->findChild(parent, name) ||
+           network_->findNet(parent, name + "_net"));
     buffers.push_back(sta_->makeInstance(name.c_str(), cell_, parent));
     part_nets.push_back(sta_->makeNet((name + "_net").c_str(), parent));
     part[n] = buffers.size();
@@ -412,15 +426,14 @@ std::vector<sta::Instance*> BufferEditor::insert(const BufferedNet& net) {
   double ohms = 0;
   for (size_t n = 0; n < part.size(); n++) {
     const BufferedNet::Node& node = net.nodes[n];
-    if (!part[n])
-      part[n] = part[node.parent];
+    if (!part[n]) part[n] = part[node.parent];
     if (node.pin && network_->isTopLevelPort(node.pin))  // a port keeps its net
       std::swap(part_nets[0], part_nets[part[n]]);
     cap += node.cap;
     ohms += node.ohms;
   }
 
-  // The new RCs replace the old before any pin moves, which leaves none to patch
+  // The new RCs replace the old before pins move, which leaves none to patch
   std::vector<sta::Parasitic*> part_rcs;
   for (const sta::Net* part_net : part_nets)
     part_rcs.push_back(parasitics_->makeParasiticNetwork(part_net, false));
@@ -428,26 +441,30 @@ std::vector<sta::Instance*> BufferEditor::insert(const BufferedNet& net) {
   for (size_t n = 0; n < part.size(); n++) {
     const BufferedNet::Node& node = net.nodes[n];
     sta::Net* part_net = part_nets[part[n]];
-    if (node.pin && part_net != net.net) {  // the pin moves to its part's new net
-      // A pin in a child module reaches it through a new port of each module on the way
+    // A pin moves to its part's new net, through new ports of modules above
+    if (node.pin && part_net != net.net) {
       std::vector<sta::Instance*> path;
-      for (sta::Instance* inst = network_->parent(network_->instance(node.pin)); inst != parent;
-           inst = network_->parent(inst))
+      for (sta::Instance* inst = network_->parent(network_->instance(node.pin));
+           inst != parent; inst = network_->parent(inst))
         path.push_back(inst);
       sta::Net* to = part_net;
       for (auto inst = path.rbegin(); inst != path.rend(); inst++)
         to = punch(sta_, *inst, to, network_->isDriver(node.pin));
       sta::Net* left = network_->net(node.pin);
       sta_->disconnectPin(const_cast<sta::Pin*>(node.pin));
-      sta_->connectPin(network_->instance(node.pin), network_->port(node.pin), to);
+      sta_->connectPin(network_->instance(node.pin), network_->port(node.pin),
+                       to);
       unlink(sta_, left, parent);
     }
     sta::Parasitic* rc = part_rcs[part[n]];
-    rc_nodes.push_back(node.pin ? parasitics_->ensureParasiticNode(rc, node.pin, network_)
-                                : parasitics_->ensureParasiticNode(rc, part_net, n, network_));
+    rc_nodes.push_back(
+        node.pin ? parasitics_->ensureParasiticNode(rc, node.pin, network_)
+                 : parasitics_->ensureParasiticNode(rc, part_net, n, network_));
     parasitics_->incrCap(rc_nodes[n], node.cap);
-    if (n > 0 && part[n] == part[node.parent])  // a cut segment is rebuilt below
-      parasitics_->makeResistor(rc, node.resistor, node.ohms, rc_nodes[node.parent], rc_nodes[n]);
+    // A cut segment is rebuilt below
+    if (n > 0 && part[n] == part[node.parent])
+      parasitics_->makeResistor(rc, node.resistor, node.ohms,
+                                rc_nodes[node.parent], rc_nodes[n]);
   }
 
   // Each half of a cut segment becomes a pi model on its side of the buffer
@@ -463,13 +480,15 @@ std::vector<sta::Instance*> BufferEditor::insert(const BufferedNet& net) {
     sta::ParasiticNode* out = parasitics_->ensureParasiticNode(
         part_rcs[below], network_->findPin(buffers[i], output_), network_);
     sta::ParasiticNode* far = rc_nodes[net.cuts[i]];
-    parasitics_->makeResistor(part_rcs[above], node.resistor, node.ohms / 2, near, in);
-    parasitics_->makeResistor(part_rcs[below], node.resistor, node.ohms / 2, out, far);
+    parasitics_->makeResistor(part_rcs[above], node.resistor, node.ohms / 2,
+                              near, in);
+    parasitics_->makeResistor(part_rcs[below], node.resistor, node.ohms / 2,
+                              out, far);
     // A quarter of the segment's cap by resistance, up to what either end holds
-    const float quarter_cap =
-        std::min<double>({cap * node.ohms / ohms / 4, parasitics_->nodeGndCap(near),
-                          parasitics_->nodeGndCap(far)});
-    // Each end gives it to the buffer pin it faces; the moves cancel at every load
+    const float quarter_cap = std::min<double>({cap * node.ohms / ohms / 4,
+                                                parasitics_->nodeGndCap(near),
+                                                parasitics_->nodeGndCap(far)});
+    // Each end gives it to the buffer pin it faces; they cancel at every load
     parasitics_->incrCap(near, -quarter_cap);
     parasitics_->incrCap(in, quarter_cap);
     parasitics_->incrCap(out, quarter_cap);
@@ -483,8 +502,7 @@ static sta::PinSet constrainedDrivers(Silisizer* sta) {
   sta::PinSet drivers(sta->network());
   const sta::Sdc* sdc = sta->cmdSdc();
   for (const sta::ExceptionPath* exception : sdc->exceptions()) {
-    if (!exception->thrus())
-      continue;
+    if (!exception->thrus()) continue;
     for (sta::ExceptionThru* thru : *exception->thrus()) {
       if (thru->edges()) {
         for (const auto& [driver, load] : *thru->edges())
@@ -492,7 +510,8 @@ static sta::PinSet constrainedDrivers(Silisizer* sta) {
       }
     }
   }
-  for (const sta::LogicValueMap* values : {&sdc->logicValues(), &sdc->caseLogicValues()}) {
+  for (const sta::LogicValueMap* values :
+       {&sdc->logicValues(), &sdc->caseLogicValues()}) {
     for (const auto& [pin, value] : *values) {
       if (const sta::PinSet* pin_drivers = sta->network()->drivers(pin))
         drivers.insert(pin_drivers->begin(), pin_drivers->end());
@@ -520,9 +539,8 @@ class BufferPlanner : public sta::RequiredVisitor {
     while (vertices.hasNext()) {
       sta::Vertex* vertex = vertices.next();
       const double slack = worstSlack(vertex);
-      if (slack < 0)
-        late_slack_[vertex] = slack;
-      // The trim also revisits the nets walk 1 read, which may no longer be late
+      if (slack < 0) late_slack_[vertex] = slack;
+      // The trim also revisits walk 1's nets, which may no longer be late
       if (slack < 0 || nets_.contains(graph_->id(vertex)))
         search_->requiredIterator()->enqueue(vertex);
     }
@@ -532,38 +550,39 @@ class BufferPlanner : public sta::RequiredVisitor {
   void visit(sta::Vertex* vertex) override {
     findRequired(vertex);
     // A new plan changes the driver's required time
-    if (vertex->isDriver(network_) && planNet(vertex))
-      findRequired(vertex);
+    if (vertex->isDriver(network_) && planNet(vertex)) findRequired(vertex);
   }
 
   const std::map<sta::VertexId, BufferedNet>& nets() const { return nets_; }
 
  private:
-  // As the timer finds them, but the trim moves a late endpoint's to its arrival
+  // As the timer finds them, but the trim moves late endpoints' to arrivals
   void findRequired(sta::Vertex* vertex) {
     sta::RequiredVisitor::visit(vertex);
     const double slack = trim_ ? worstSlack(vertex) : 0;
-    if (slack >= 0 || !search_->isEndpoint(vertex))
-      return;
+    if (slack >= 0 || !search_->isEndpoint(vertex)) return;
     // Holding walk 1's arrivals keeps the trim from buying slack with buffers
     sta::VertexPathIterator paths = latePaths(vertex);
     while (paths.hasNext()) {
       sta::Path* path = paths.next();
       if (path->slack(this) < 0)
-        path->setRequired(sta::delayAsFloat(path->required()) - slack + TIME_ROUNDING);
+        path->setRequired(sta::delayAsFloat(path->required()) - slack +
+                          TIME_ROUNDING);
     }
     search_->requiredIterator()->enqueueFanin(vertex);
   }
 
   sta::VertexPathIterator latePaths(sta::Vertex* vertex) const {
-    return sta::VertexPathIterator(vertex, sta_->cmdScene(), sta::MinMax::max(), nullptr, this);
+    return sta::VertexPathIterator(vertex, sta_->cmdScene(), sta::MinMax::max(),
+                                   nullptr, this);
   }
 
   double worstSlack(sta::Vertex* vertex) const {
     double worst = INFINITY;
     sta::VertexPathIterator paths = latePaths(vertex);
     while (paths.hasNext())
-      worst = std::min<double>(worst, sta::delayAsFloat(paths.next()->slack(this)));
+      worst =
+          std::min<double>(worst, sta::delayAsFloat(paths.next()->slack(this)));
     return worst;
   }
 
@@ -574,7 +593,8 @@ class BufferPlanner : public sta::RequiredVisitor {
     while (edges.hasNext()) {
       const sta::Edge* edge = edges.next();
       for (const sta::TimingArc* arc : edge->timingArcSet()->arcs())
-        cell = std::max<double>(cell, sta::delayAsFloat(graph_->arcDelay(edge, arc, late)));
+        cell = std::max<double>(
+            cell, sta::delayAsFloat(graph_->arcDelay(edge, arc, late)));
     }
     return cell;
   }
@@ -584,24 +604,25 @@ class BufferPlanner : public sta::RequiredVisitor {
     // The slack the cuts must reach: the net's own in walk 1, setup in the trim
     const double wanted = trim_ ? 0 : worstSlack(driver);
     const sta::VertexId id = graph_->id(driver);
-    // Walk 1 reads each late data net a cell drives; the trim revisits the nets it read
+    // Walk 1 reads each late data net a cell drives; the trim revisits them
     if (wanted < 0 && !network_->isTopLevelPort(driver->pin()) &&
-        !sta_->isClock(driver->pin(), sta_->cmdMode()) && !constrained_.contains(driver->pin()))
+        !sta_->isClock(driver->pin(), sta_->cmdMode()) &&
+        !constrained_.contains(driver->pin()))
       nets_[id] = editor_.readNet(driver);
     const auto found = nets_.find(id);
-    if (found == nets_.end())
-      return false;
+    if (found == nets_.end()) return false;
     BufferedNet& net = found->second;
-    if (trim_ ? net.cuts.empty() : net.nodes.empty())
-      return false;
+    if (trim_ ? net.cuts.empty() : net.nodes.empty()) return false;
 
-    const sta::DcalcAPIndex late = sta_->cmdScene()->dcalcAnalysisPtIndex(sta::MinMax::max());
+    const sta::DcalcAPIndex late =
+        sta_->cmdScene()->dcalcAnalysisPtIndex(sta::MinMax::max());
     const double cell = cellDelay(driver, late);
     // The trim may slow a net outside the worst band by a share of its delay
     double loss = TIME_ROUNDING;
     if (trim_ && late_slack_[driver] > worst_ * (1 - WORST_BAND))
       loss += ALLOWED_LOSS *
-              (cell + std::ranges::max(wireDelays(net, editor_.model(), sta::RiseFall::fall())));
+              (cell + std::ranges::max(wireDelays(net, editor_.model(),
+                                                  sta::RiseFall::fall())));
     // The time each load allows after the signal leaves the driver
     std::vector<double> required(net.nodes.size(), INFINITY);
     for (const auto& [edge, n] : net.loads) {
@@ -609,19 +630,19 @@ class BufferPlanner : public sta::RequiredVisitor {
       sta::VertexPathIterator paths = latePaths(load);
       while (paths.hasNext()) {
         const sta::Path* path = paths.next();
-        const double time =
-            sta::delayAsFloat(path->slack(this)) +
-            sta::delayAsFloat(graph_->wireArcDelay(edge, path->transition(this), late));
+        const double time = sta::delayAsFloat(path->slack(this)) +
+                            sta::delayAsFloat(graph_->wireArcDelay(
+                                edge, path->transition(this), late));
         required[n] = std::min(required[n], time);
       }
-      // A load late before the trim may lose the allowance plus what later nets lost
+      // A late load may lose the allowance plus what later nets lost
       if (trim_ && late_slack_.contains(load))
         required[n] += loss - std::min(worstSlack(load), 0.0);
     }
-    // The slower edge can rate walk 1's cuts short in the trim; they then stay
     const Option best = findCuts(net, required, editor_.model(), cell, wanted);
+    // The slower edge can rate walk 1's cuts short; the trim keeps them then
     if (best.slack < wanted || best.cuts == net.cuts ||
-        (trim_ && best.cuts.size() > net.cuts.size()))  // the trim never adds buffers
+        (trim_ && best.cuts.size() > net.cuts.size()))
       return false;
     net.cuts = best.cuts;
     // Cell delays are held fixed, so setting the new wire delays is enough
@@ -638,8 +659,10 @@ class BufferPlanner : public sta::RequiredVisitor {
   Silisizer* sta_;
   const BufferEditor& editor_;
   const sta::PinSet constrained_;
-  std::map<sta::VertexId, BufferedNet> nets_;  // by driver id, which orders the names
-  std::unordered_map<const sta::Vertex*, double> late_slack_;  // late pins before the walk
+  // By driver id, which orders the buffers' names
+  std::map<sta::VertexId, BufferedNet> nets_;
+  // Late pins' slacks before the walk
+  std::unordered_map<const sta::Vertex*, double> late_slack_;
   double worst_ = 0;
   bool trim_ = false;
 };
@@ -653,8 +676,10 @@ int Silisizer::insertBuffers(const char* workdir, const char* cell_name) {
     return -1;
   }
   BufferEditor editor(this, cell);
-  if (std::isnan(editor.model().delay[0]) || std::isnan(editor.model().delay[1])) {
-    std::cerr << "insert_buffers: " << cell_name << " lacks a rise or fall delay" << std::endl;
+  if (std::isnan(editor.model().delay[0]) ||
+      std::isnan(editor.model().delay[1])) {
+    std::cerr << "insert_buffers: " << cell_name
+              << " lacks a rise or fall delay" << std::endl;
     return -1;
   }
 
@@ -678,13 +703,14 @@ int Silisizer::insertBuffers(const char* workdir, const char* cell_name) {
 
   int count = 0;
   for (const auto& [driver, net] : planner.nets()) {
-    if (net.cuts.empty())
-      continue;
+    if (net.cuts.empty()) continue;
     const std::vector<sta::Instance*> buffers = editor.insert(net);
     for (size_t i = 0; i < buffers.size(); i++) {
-      file << reverseOpenSTANaming(network->cellName(network->parent(buffers[i]))) << "\t"
-           << network->name(buffers[i]) << "\t" << cell->name() << "\t"
-           << network->pathName(net.net) << "\t" << net.nodes[net.cuts[i]].resistor << "\n";
+      file << reverseOpenSTANaming(
+                  network->cellName(network->parent(buffers[i])))
+           << "\t" << network->name(buffers[i]) << "\t" << cell->name() << "\t"
+           << network->pathName(net.net) << "\t"
+           << net.nodes[net.cuts[i]].resistor << "\n";
     }
     count += buffers.size();
   }

@@ -42,9 +42,10 @@ struct BufferedNet {
   };
 
   sta::Net* net = nullptr;
-  std::vector<Node> nodes;                        // the driver first, parents before children
-  std::vector<std::pair<sta::Edge*, int>> loads;  // the driver's edge to each, and its node
-  std::vector<int> cuts;                          // each before the cuts below it
+  std::vector<Node> nodes;  // the driver first, parents before children
+  // The driver's wire edge to each load, and the load's node
+  std::vector<std::pair<sta::Edge*, int>> loads;
+  std::vector<int> cuts;  // each before the cuts below it
 };
 
 // A buffer's delay on each output edge, and its input's load on the wire
@@ -59,13 +60,15 @@ struct Option {
   std::vector<int> cuts;
 };
 
-// The delay of one edge from the driver to each node, through the net's buffers.
-std::vector<double> wireDelays(const BufferedNet& net, const BufferModel& buffer,
+// One edge's delay from the driver to each node, through the net's buffers
+std::vector<double> wireDelays(const BufferedNet& net,
+                               const BufferModel& buffer,
                                const sta::RiseFall* rf);
 
 // The fewest cuts that meet `required`, else within the allowance of the best
 Option findCuts(const BufferedNet& net, const std::vector<double>& required,
-                const BufferModel& buffer, double cell, double wanted = -INFINITY);
+                const BufferModel& buffer, double cell,
+                double wanted = -INFINITY);
 
 // Reads nets and puts buffers of one cell on them.
 class BufferEditor {
