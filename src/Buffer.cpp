@@ -184,11 +184,15 @@ static std::vector<Choice> search(const BufferedNet& net, const std::vector<doub
   }
 
   // Children come first. A node's choices, with and without a cut above it, join its parent's.
+  // The lists keep their memory from node to node, as growing new ones copies and faults in pages.
+  std::vector<Choice> above, buffered, joined;
+  std::vector<size_t> ends;
   for (int n = net.nodes.size() - 1; n > 0; n--) {
     const BufferedNet::Node& node = net.nodes[n];
     // Choices without a cut keep their order. Those with one all have the buffer's load, so only
     // the most slack for each count can stay.
-    std::vector<Choice> above, buffered;
+    above.clear();
+    buffered.clear();
     const std::vector<Choice> below = std::move(choices[n]);  // freed once this node is done
     for (const Choice& choice : below) {
       above.push_back({.load = choice.load,
@@ -223,8 +227,8 @@ static std::vector<Choice> search(const BufferedNet& net, const std::vector<doub
         parent.back().count - parent[0].count <= above.back().count - above[0].count;
     const std::vector<Choice>& outer = by_parent ? parent : above;
     const std::vector<Choice>& inner = by_parent ? above : parent;
-    std::vector<Choice> joined;
-    std::vector<size_t> ends;
+    joined.clear();
+    ends.clear();
     for (size_t a0 = 0, a1 = 0; a0 < outer.size(); a0 = a1) {
       while (a1 < outer.size() && (!counted || outer[a1].count == outer[a0].count))
         a1++;
@@ -250,7 +254,7 @@ static std::vector<Choice> search(const BufferedNet& net, const std::vector<doub
     }
     prune(joined, ends, ohms[node.parent], counted, most_cuts, least_slack);
     settle(joined, cut_steps);
-    choices[node.parent] = std::move(joined);
+    choices[node.parent].assign(joined.begin(), joined.end());
   }
   return std::move(choices[0]);
 }
