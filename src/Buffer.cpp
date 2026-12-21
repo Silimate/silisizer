@@ -21,6 +21,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <iterator>
 #include <map>
 #include <string>
 #include <tuple>
@@ -82,17 +83,36 @@ static void prune(std::vector<Choice>& choices, double ohms, bool counted, size_
     return std::make_tuple(counted ? a.count : 0, a.load, b.slack, a.count) <
            std::make_tuple(counted ? b.count : 0, b.load, a.slack, b.count);
   });
-  // The most slack kept so far at or below each load, rising with the load
-  std::map<double, double> steps;
-  size_t kept = 0;
+  // The most slack kept at or below each load, both rising: `steps` for fewer buffers, and `most`
+  // for this count so far, which comes in order of load
+  std::vector<std::pair<double, double>> steps, added, merged;
+  size_t count = SIZE_MAX, at = 0, kept = 0;
+  double most = -INFINITY;
   for (Choice& choice : choices) {
+    if ((counted ? choice.count : 0) != count) {
+      // Fold the last count's steps in, keeping only those that add slack
+      merged.clear();
+      std::ranges::merge(steps, added, std::back_inserter(merged));
+      steps.clear();
+      for (const auto& step : merged) {
+        if (!steps.empty() && steps.back().second >= step.second)
+          continue;
+        if (!steps.empty() && steps.back().first == step.first)
+          steps.pop_back();
+        steps.push_back(step);
+      }
+      added.clear();
+      count = counted ? choice.count : 0;
+      at = 0;
+      most = -INFINITY;
+    }
     const double load = ohms > 0 ? choice.load : 0;
-    auto above = steps.upper_bound(load);
-    if (above != steps.begin() && std::prev(above)->second >= choice.slack)
+    while (at < steps.size() && steps[at].first <= load)
+      at++;
+    if (std::max(most, at > 0 ? steps[at - 1].second : -INFINITY) >= choice.slack)
       continue;
-    while (above != steps.end() && above->second <= choice.slack)
-      above = steps.erase(above);
-    steps[load] = choice.slack;
+    most = choice.slack;
+    added.push_back({load, choice.slack});
     std::swap(choices[kept++], choice);
   }
   choices.resize(kept);
@@ -152,7 +172,8 @@ static std::vector<Choice> search(const BufferedNet& net, const std::vector<doub
   for (int n = net.nodes.size() - 1; n > 0; n--) {
     const BufferedNet::Node& node = net.nodes[n];
     std::vector<Choice> above;
-    for (const Choice& choice : choices[n]) {
+    const std::vector<Choice> below = std::move(choices[n]);  // freed once this node is done
+    for (const Choice& choice : below) {
       above.push_back({.load = choice.load,
                        .slack = choice.slack - node.ohms * choice.load,
                        .count = choice.count,
@@ -165,17 +186,31 @@ static std::vector<Choice> search(const BufferedNet& net, const std::vector<doub
                        .count = choice.count + 1,
                        .cuts = {.before = choice.cuts.before, .node = n, .after = -1}});
     }
-    choices[n] = {};
     prune(above, ohms[node.parent], counted, most_cuts, least_slack);
     settle(above, cut_steps);
 
+    // Within one count on each side, choices rise in load and slack, so a choice is only worth
+    // joining with the first on the other side that has at least its slack
+    const std::vector<Choice>& parent = choices[node.parent];
     std::vector<Choice> joined;
-    for (const Choice& a : choices[node.parent]) {
-      for (const Choice& b : above) {
-        joined.push_back({.load = a.load + b.load,
-                          .slack = std::min(a.slack, b.slack),
-                          .count = a.count + b.count,
-                          .cuts = {.before = a.cuts.before, .node = -1, .after = b.cuts.before}});
+    for (size_t a0 = 0, a1 = 0; a0 < parent.size(); a0 = a1) {
+      while (a1 < parent.size() && (!counted || parent[a1].count == parent[a0].count))
+        a1++;
+      for (size_t b0 = 0, b1 = 0; b0 < above.size(); b0 = b1) {
+        while (b1 < above.size() && (!counted || above[b1].count == above[b0].count))
+          b1++;
+        if (parent[a0].count + above[b0].count > most_cuts)
+          continue;
+        for (size_t i = a0, j = b0; i < a1 && j < b1;) {
+          const Choice& a = parent[i];
+          const Choice& b = above[j];
+          joined.push_back({.load = a.load + b.load,
+                            .slack = std::min(a.slack, b.slack),
+                            .count = a.count + b.count,
+                            .cuts = {.before = a.cuts.before, .node = -1, .after = b.cuts.before}});
+          i += a.slack <= b.slack;
+          j += b.slack <= a.slack;
+        }
       }
     }
     prune(joined, ohms[node.parent], counted, most_cuts, least_slack);
@@ -199,8 +234,10 @@ Option findCuts(const BufferedNet& net, const std::vector<double>& required,
   // the rest can be dropped at any node. Fewer cuts keep fewer choices, so counts up to 0, 1, 3, 7
   // and so on are tried first.
   std::vector<Choice> choices;
-  for (size_t most_cuts = 0; choices.empty(); most_cuts = std::min(2 * most_cuts + 1, most.count))
+  for (size_t most_cuts = 0; choices.empty(); most_cuts = std::min(2 * most_cuts + 1, most.count)) {
+    cut_steps.clear();  // only the last pass's cuts are read
     choices = search(net, required, buffer, true, most_cuts, least_slack, cut_steps);
+  }
 
   // The fewest cuts, with the most slack at that count
   Choice best = choices[0];
