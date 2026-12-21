@@ -20,6 +20,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <list>
 #include <memory>
 #include <set>
@@ -141,6 +142,8 @@ int Silisizer::silisize(const char *workdir,
   // Iterate until the maximum number of iterations is reached
   double previous_wns = 1;
   int wns_stall_rounds = 0;
+  // Each group's worst paths only, until they have no fixable cells left
+  int group_count = 10000;
   for (int cur_iter = 0; true; cur_iter++) {
     // Run timer to get violating paths (one per endpoint)
     std::cout << "Running timer..." << std::endl;
@@ -151,7 +154,7 @@ int Silisizer::silisize(const char *workdir,
         /*exception from*/ nullptr, /*exception through*/ nullptr,
         /*exception to*/ nullptr, /*unconstrained*/ false, /*scenes*/ sta_->scenes(),
         /*min_max*/ sta::MinMaxAll::max(),
-        /*group_count*/ 10000, /*endpoint_count*/ 1,
+        /*group_count*/ group_count, /*endpoint_count*/ 1,
         /*unique_pins*/ true,
         /*unique_edges*/ true,
         /*min_slack*/ -1.0e+30, /*max_slack*/ 0.0,
@@ -242,6 +245,14 @@ int Silisizer::silisize(const char *workdir,
 
     // Check if there is nothing left to do
     if (offending_inst_score.empty()) {
+      // A full group may have left out less critical violators that still have fixable cells
+      if ((int) ends.size() >= group_count) {
+        std::cout << "No fixable cells on each group's worst " << group_count
+                  << " paths, checking every violating path..." << std::endl;
+        group_count = std::numeric_limits<int>::max();
+        cur_iter--;  // nothing was resized, so this pass counts as no iteration (or -wns stall)
+        continue;
+      }
       // If there are no fixable cells at all and the WNS is zero, we are done
       if (wns == 0.0f) {
         std::cout << "No fixable cells and WNS is 0!" << std::endl
