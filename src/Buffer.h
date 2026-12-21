@@ -17,6 +17,7 @@
 #pragma once
 
 #include <array>
+#include <cmath>
 #include <utility>
 #include <vector>
 
@@ -65,9 +66,10 @@ std::vector<double> wireDelays(const BufferedNet& net, const BufferModel& buffer
 
 // The fewest cuts that get a signal to each node by its required time after it leaves the driver,
 // with the most slack for that many. If no cuts do, the fewest that miss by no more than the most
-// slack less 1% of `cell`, the driver's delay, and of the delay to the critical load.
+// slack less 1% of `cell`, the driver's delay, and of the delay to the critical load. No cuts, with
+// the most slack any give, if that is less than `wanted`.
 Option findCuts(const BufferedNet& net, const std::vector<double>& required,
-                const BufferModel& buffer, double cell);
+                const BufferModel& buffer, double cell, double wanted = -INFINITY);
 
 // Reads nets and puts buffers of one cell on them.
 class BufferEditor {
