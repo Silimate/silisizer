@@ -299,25 +299,23 @@ static float pinLoad(const sta::Scene* scene, const sta::Pin* pin) {
   return load;
 }
 
-// The net in `inst` that a port of `outer`'s name joins to it, made if missing
+// A new net in `inst` and the new port that joins it to `outer`
 static sta::Net* punch(Silisizer* sta, sta::Instance* inst, sta::Net* outer,
                        bool output) {
   sta::NetworkReader* network = sta->networkReader();
-  const std::string name = network->name(outer);
   // The port goes on the module, which a uniquified netlist instantiates once
   sta::Cell* cell = network->cell(inst);
-  sta::Port* port = network->findPort(cell, name);
-  if (!port) {
-    port = network->makePort(cell, name);
-    network->setDirection(port, output ? sta::PortDirection::output()
-                                       : sta::PortDirection::input());
-  }
-  sta::Net* inner = network->findNet(inst, name);
-  if (!inner) {  // the part's first pin in this instance
-    inner = sta->makeNet(name.c_str(), inst);
-    sta->connectPin(inst, port, outer);
-    network->makeTerm(network->findPin(inst, port), inner);
-  }
+  // `outer`'s name, with a number if the module has it already
+  std::string name = network->name(outer);
+  for (int i = 1; network->findPort(cell, name) || network->findNet(inst, name);
+       i++)
+    name = network->name(outer) + "_" + std::to_string(i);
+  sta::Port* port = network->makePort(cell, name);
+  network->setDirection(port, output ? sta::PortDirection::output()
+                                     : sta::PortDirection::input());
+  sta::Net* inner = sta->makeNet(name.c_str(), inst);
+  sta->connectPin(inst, port, outer);
+  network->makeTerm(network->findPin(inst, port), inner);
   return inner;
 }
 
@@ -442,6 +440,8 @@ std::vector<sta::Instance*> BufferEditor::insert(const BufferedNet& net) {
   for (const sta::Net* part_net : part_nets)
     part_rcs.push_back(parasitics_->makeParasiticNetwork(part_net, false));
   std::vector<sta::ParasiticNode*> rc_nodes;
+  // The net punched into each child for each net above it
+  std::map<std::pair<sta::Instance*, sta::Net*>, sta::Net*> punched;
   for (size_t n = 0; n < part.size(); n++) {
     const BufferedNet::Node& node = net.nodes[n];
     sta::Net* part_net = part_nets[part[n]];
@@ -452,8 +452,12 @@ std::vector<sta::Instance*> BufferEditor::insert(const BufferedNet& net) {
            inst != parent; inst = network_->parent(inst))
         path.push_back(inst);
       sta::Net* to = part_net;
-      for (auto inst = path.rbegin(); inst != path.rend(); inst++)
-        to = punch(sta_, *inst, to, network_->isDriver(node.pin));
+      for (auto inst = path.rbegin(); inst != path.rend(); inst++) {
+        sta::Net*& inner = punched[{*inst, to}];
+        if (!inner)
+          inner = punch(sta_, *inst, to, network_->isDriver(node.pin));
+        to = inner;
+      }
       sta::Net* left = network_->net(node.pin);
       sta_->disconnectPin(const_cast<sta::Pin*>(node.pin));
       sta_->connectPin(network_->instance(node.pin), network_->port(node.pin),

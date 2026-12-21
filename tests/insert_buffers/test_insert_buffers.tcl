@@ -96,6 +96,15 @@ load_design [file join $workdir buffered.v] buffered.spef 250
 set reloaded [arrivals]
 check [same_arrivals $live $reloaded] "arrivals $live, reloaded $reloaded"
 
+# A net in c that has the new net's name already stays apart from it
+set clash [string map {"BUF u2 (.A(o), .Y(p));"
+    "BUF u2 (.A(o), .Y(p));\n  BUF u3 (.A(1'b0), .Y(tbuf_0_net));"} [read_text top.v]]
+sta::clear_sta
+load_design [write_work clash.v $clash] top.spef 250
+sta::insert_buffers $workdir BUF
+check [expr {[get_full_name [get_nets -of_objects [get_pins c/u2/A]]] ne \
+             [get_full_name [get_nets -of_objects [get_pins c/u3/Y]]]}] "a name c has already"
+
 # Buffers on z would take its loads out from behind the module's pin
 foreach constraint {"set_false_path -through" "set_case_analysis 0" "set_logic_zero" \
                         "set_disable_timing"} {
