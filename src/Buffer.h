@@ -92,7 +92,7 @@ class BufferEditor {
   sta::LibertyCell* cell_;
   sta::LibertyPort* input_ = nullptr;
   sta::LibertyPort* output_ = nullptr;
-  BufferModel model_;
+  BufferModel model_{.delay = {NAN, NAN}};  // an edge the cell has no arc for stays NaN
   int next_name_ = 0;
 };
 

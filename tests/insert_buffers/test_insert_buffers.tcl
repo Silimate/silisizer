@@ -209,6 +209,7 @@ check [expr {[read_lines $tsv] eq [list $header]}] "nets with no wire should get
 check [expr {[sta::worst_slack_cmd max] == $before}] "a design with no wire should not change"
 
 check [catch {sta::insert_buffers $workdir DFF}] "a cell that is no buffer should be refused"
+check [catch {sta::insert_buffers $workdir HALF}] "a buffer with no fall delay should be refused"
 file delete -force $workdir
 
 if {[llength $failures]} {

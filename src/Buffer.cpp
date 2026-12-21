@@ -658,6 +658,11 @@ int Silisizer::insertBuffers(const char* workdir, const char* cell_name) {
     std::cerr << "insert_buffers: no buffer cell " << cell_name << std::endl;
     return 1;
   }
+  BufferEditor editor(this, cell);
+  if (std::isnan(editor.model().delay[0]) || std::isnan(editor.model().delay[1])) {
+    std::cerr << "insert_buffers: " << cell_name << " lacks a rise or fall delay" << std::endl;
+    return 1;
+  }
 
   const std::string data_dir = std::string(workdir) + "/data";
   const std::string path = data_dir + "/inserted_buffers.tsv";
@@ -670,7 +675,6 @@ int Silisizer::insertBuffers(const char* workdir, const char* cell_name) {
   }
   file << "Module\tInstance\tCell\tNet\tResistor\n";
 
-  BufferEditor editor(this, cell);
   // Builds the graph the planner copies with the timer's state, and the clock network isClock reads
   ensureClkNetwork(cmdMode());
   BufferPlanner planner(this, editor);
