@@ -90,9 +90,11 @@ check [expr {[get_full_name [get_nets -of_objects [get_pins tbuf_1/Y]]] eq "z"}]
     "the port should keep its net"
 check [expr {[sta::worst_slack_cmd max] >= 0}] "the design should meet setup"
 set live [arrivals]
+# The written netlist loads back: c gets a port for each part its pins move to
+write_verilog [file join $workdir buffered.v]
 sta::clear_sta
 
-load_design buffered.v buffered.spef 250
+load_design [file join $workdir buffered.v] buffered.spef 250
 set reloaded [arrivals]
 check [same_arrivals $live $reloaded] "arrivals $live, reloaded $reloaded"
 sta::clear_sta

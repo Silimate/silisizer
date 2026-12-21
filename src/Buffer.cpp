@@ -35,6 +35,7 @@
 #include "sta/Network.hh"
 #include "sta/Parasitics.hh"
 #include "sta/Path.hh"
+#include "sta/PortDirection.hh"
 #include "sta/Scene.hh"
 #include "sta/Sdc.hh"
 #include "sta/Search.hh"
@@ -292,6 +293,39 @@ static float pinLoad(const sta::Scene* scene, const sta::Pin* pin) {
   return load;
 }
 
+// The net in `inst` that a new port, named as `outer` is, joins to `outer`
+static sta::Net* punch(Silisizer* sta, sta::Instance* inst, sta::Net* outer, bool output) {
+  sta::NetworkReader* network = sta->networkReader();
+  const std::string name = network->name(outer);
+  sta::Cell* cell = network->cell(inst);
+  sta::Port* port = network->findPort(cell, name);
+  if (port)
+    return network->findNet(inst, name);  // made for an earlier pin of the part
+  port = network->makePort(cell, name);
+  network->setDirection(port, output ? sta::PortDirection::output() : sta::PortDirection::input());
+  sta::Net* inner = sta->makeNet(name.c_str(), inst);
+  sta->connectPin(inst, port, outer);
+  network->makeTerm(network->findPin(inst, port), inner);
+  return inner;
+}
+
+// Unhooks a child's net that has no pins left from its port, and so on up; with no
+// pins inside, no wire or RC runs through the port, so only the network changes
+static void unlink(Silisizer* sta, sta::Net* net, const sta::Instance* owner) {
+  sta::NetworkReader* network = sta->networkReader();
+  while (network->instance(net) != owner) {
+    sta::NetPinIterator* pins = network->pinIterator(net);
+    sta::NetTermIterator* terms = network->termIterator(net);
+    sta::Pin* port = !pins->hasNext() && terms->hasNext() ? network->pin(terms->next()) : nullptr;
+    delete pins;
+    delete terms;
+    if (!port)
+      return;
+    net = network->net(port);
+    network->disconnectPin(port);
+  }
+}
+
 BufferEditor::BufferEditor(Silisizer* sta, sta::LibertyCell* cell)
     : sta_(sta),
       network_(sta->network()),
@@ -398,8 +432,18 @@ std::vector<sta::Instance*> BufferEditor::insert(const BufferedNet& net) {
     const BufferedNet::Node& node = net.nodes[n];
     sta::Net* part_net = part_nets[part[n]];
     if (node.pin && part_net != net.net) {  // the pin moves to its part's new net
+      // A pin in a child module reaches it through a new port of each module on the way
+      std::vector<sta::Instance*> path;
+      for (sta::Instance* inst = network_->parent(network_->instance(node.pin)); inst != parent;
+           inst = network_->parent(inst))
+        path.push_back(inst);
+      sta::Net* to = part_net;
+      for (auto inst = path.rbegin(); inst != path.rend(); inst++)
+        to = punch(sta_, *inst, to, network_->isDriver(node.pin));
+      sta::Net* left = network_->net(node.pin);
       sta_->disconnectPin(const_cast<sta::Pin*>(node.pin));
-      sta_->connectPin(network_->instance(node.pin), network_->port(node.pin), part_net);
+      sta_->connectPin(network_->instance(node.pin), network_->port(node.pin), to);
+      unlink(sta_, left, parent);
     }
     sta::Parasitic* rc = part_rcs[part[n]];
     rc_nodes.push_back(node.pin ? parasitics_->ensureParasiticNode(rc, node.pin, network_)
