@@ -623,10 +623,12 @@ class BufferPlanner : public sta::RequiredVisitor {
       if (trim_ && late_slack_.contains(load))
         required[n] += loss - std::min(worstSlack(load), 0.0);
     }
-    // The search charges a buffer's slower edge, so it can fall short of the cuts the net has
+    // The search charges a buffer's slower edge, so in the trim it can find the net's cuts short of
+    // the arrivals they keep in the timer. They then stay: the trim drops buffers, never adds them.
     const double wanted = trim_ ? 0 : slack;
     const Option best = findCuts(net, required, editor_.model(), cell, wanted);
-    if (best.slack < wanted || best.cuts == net.cuts)
+    if (best.slack < wanted || best.cuts == net.cuts ||
+        (trim_ && best.cuts.size() > net.cuts.size()))
       return false;
     net.cuts = best.cuts;
     for (const sta::RiseFall* rf : sta::RiseFall::range()) {

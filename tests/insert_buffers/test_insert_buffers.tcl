@@ -184,6 +184,22 @@ set_output_delay 47.5 -clock clk [get_ports y]
 sta::insert_buffers $workdir BUF
 check [expr {[kept] eq {n:3 n:4}}] "a side branch's loss: [kept]"
 
+# y's output delay is on its rise, the buffer's faster edge, but the search charges each buffer its
+# slower edge. y is still late, so the trim holds it to the arrival walk 1 gave it, which the search
+# then finds y's buffer 1 ps short of. Walk 1's buffers stay, without a fourth on resistor 5, which
+# would also have brought y from -24 to -18 ps.
+set rise_spef [read_text weak.spef]
+set rise_spef [string range $rise_spef 0 [string first "*D_NET" $rise_spef]-1]
+append rise_spef "*D_NET n 11\n*CONN\n*I u1:Y O\n*I u2:A I\n*I u3:A I\n*CAP\n1 u1:Y 1\n" \
+    "2 n:1 2\n3 n:2 2\n4 u2:A 2\n5 n:3 2\n6 u3:A 2\n*RES\n1 u1:Y n:1 8000\n2 n:1 n:2 8000\n" \
+    "3 n:2 u2:A 8000\n4 n:1 n:3 8000\n5 n:3 u3:A 8000\n*END\n"
+sta::clear_sta
+load_design weak.v [write_work rise.spef $rise_spef] 100
+set_output_delay 40 -clock clk [get_ports x]
+set_output_delay -rise 20 -clock clk [get_ports y]
+sta::insert_buffers $workdir BUF
+check [expr {[kept] eq {n:2 n:3 n:4}}] "a late rise: [kept]"
+
 # Every path fails, but with no wire there is nothing to split
 sta::clear_sta
 load_design top.v "" 10
