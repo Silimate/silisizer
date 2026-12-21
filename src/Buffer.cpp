@@ -650,12 +650,12 @@ int Silisizer::insertBuffers(const char* workdir, const char* cell_name) {
   sta::LibertyCell* cell = network->findLibertyCell(cell_name);
   if (!cell || !cell->isBuffer()) {
     std::cerr << "insert_buffers: no buffer cell " << cell_name << std::endl;
-    return 1;
+    return -1;
   }
   BufferEditor editor(this, cell);
   if (std::isnan(editor.model().delay[0]) || std::isnan(editor.model().delay[1])) {
     std::cerr << "insert_buffers: " << cell_name << " lacks a rise or fall delay" << std::endl;
-    return 1;
+    return -1;
   }
 
   const std::string data_dir = std::string(workdir) + "/data";
@@ -665,7 +665,7 @@ int Silisizer::insertBuffers(const char* workdir, const char* cell_name) {
   std::ofstream file(path);
   if (!file) {
     std::cerr << "insert_buffers: cannot write " << path << std::endl;
-    return 1;
+    return -1;
   }
   file << "Module\tInstance\tCell\tNet\tResistor\n";
 
@@ -694,9 +694,9 @@ int Silisizer::insertBuffers(const char* workdir, const char* cell_name) {
   file.close();
   if (file.fail()) {
     std::cerr << "insert_buffers: cannot write " << path << std::endl;
-    return 1;
+    return -1;
   }
-  return 0;
+  return count;
 }
 
 }  // namespace silisizer

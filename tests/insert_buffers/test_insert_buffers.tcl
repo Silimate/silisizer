@@ -81,7 +81,7 @@ sta::clear_sta
 # too and must be left alone.
 load_design top.v top.spef 250
 check [expr {[sta::worst_slack_cmd max] < -1e-10}] "the design should fail first"
-sta::insert_buffers $workdir BUF
+check [expr {[sta::insert_buffers $workdir BUF] == 3}] "it should return the number of buffers"
 check [expr {[read_lines $tsv] eq [list $header \
     "top\ttbuf_0\tBUF\tz\t1" \
     "top\ttbuf_1\tBUF\tz\t2" \

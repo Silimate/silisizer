@@ -29,6 +29,7 @@ class Silisizer : public sta::Sta {
                bool upsize_all = false,
                bool stop_on_wns_stall = false,
                bool upsize_least = false);
+  // The number of buffers inserted, or -1 on failure
   int insertBuffers(const char *workdir, const char *cell_name);
 };
 

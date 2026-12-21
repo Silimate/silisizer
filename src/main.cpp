@@ -165,10 +165,12 @@ static int insertBuffersTclCmd(ClientData,
     Tcl_WrongNumArgs(interp, 1, objv, "workdir buffer_cell");
     return TCL_ERROR;
   }
-  if (sizer->insertBuffers(Tcl_GetString(objv[1]), Tcl_GetString(objv[2])) != 0) {
+  int count = sizer->insertBuffers(Tcl_GetString(objv[1]), Tcl_GetString(objv[2]));
+  if (count < 0) {
     Tcl_SetObjResult(interp, Tcl_NewStringObj("insert_buffers failed", -1));
     return TCL_ERROR;
   }
+  Tcl_SetObjResult(interp, Tcl_NewIntObj(count));
   return TCL_OK;
 }
 
