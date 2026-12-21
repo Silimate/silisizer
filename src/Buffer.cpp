@@ -299,11 +299,27 @@ static float pinLoad(const sta::Scene* scene, const sta::Pin* pin) {
   return load;
 }
 
+// Instances that share their module, so that an edit to one is an edit to all
+static std::unordered_set<const sta::Instance*> sharedInstances(
+    const sta::Network* network) {
+  std::unordered_set<const sta::Instance*> shared;
+  std::unordered_map<const sta::Cell*, const sta::Instance*> first;
+  sta::LeafInstanceIterator* leaves = network->leafInstanceIterator();
+  while (leaves->hasNext()) {
+    const sta::Instance* inst = network->parent(leaves->next());
+    const sta::Instance* other =
+        first.emplace(network->cell(inst), inst).first->second;
+    if (other != inst) shared.insert({other, inst});
+  }
+  delete leaves;
+  return shared;
+}
+
 // A new net in `inst` and the new port that joins it to `outer`
 static sta::Net* punch(Silisizer* sta, sta::Instance* inst, sta::Net* outer,
                        bool output) {
   sta::NetworkReader* network = sta->networkReader();
-  // The port goes on the module, which a uniquified netlist instantiates once
+  // The port goes on the module, which readNet checked has no other instance
   sta::Cell* cell = network->cell(inst);
   // `outer`'s name, with a number if the module has it already
   std::string name = network->name(outer);
@@ -340,7 +356,8 @@ BufferEditor::BufferEditor(Silisizer* sta, sta::LibertyCell* cell)
     : sta_(sta),
       network_(sta->network()),
       parasitics_(sta->cmdScene()->parasitics(sta::MinMax::max())),
-      cell_(cell) {
+      cell_(cell),
+      shared_(sharedInstances(network_)) {
   cell->bufferPorts(input_, output_);
   model_.load = input_->capacitance();
   for (const sta::TimingArcSet* arcs : cell->timingArcSets(input_, output_)) {
@@ -377,6 +394,10 @@ BufferedNet BufferEditor::readNet(sta::Vertex* driver) const {
     node.cap = parasitics_->nodeGndCap(walk[n]);
     node.load = node.cap + (node.pin ? pinLoad(sta_->cmdScene(), node.pin) : 0);
     ports += node.pin && network_->isTopLevelPort(node.pin);
+    // A shared module can't get a buffer or port for one instance alone
+    if (node.pin &&
+        shared_.contains(network_->parent(network_->instance(node.pin))))
+      return {};
     for (const sta::ParasiticResistor* resistor : touching[walk[n]]) {
       sta::ParasiticNode* to = parasitics_->otherNode(resistor, walk[n]);
       if (!index.emplace(to, walk.size()).second)  // the parent, or a loop

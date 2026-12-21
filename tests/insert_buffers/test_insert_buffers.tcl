@@ -170,6 +170,14 @@ check [expr {[read_lines $tsv] eq [list $header \
     "inner\ttbuf_0\tBUF\tw/m\t1" \
     "inner\ttbuf_1\tBUF\tw/n\t2"]}] "buffers in a module: [read_lines $tsv]"
 
+# u2 and u4 share a module, which can't get n's buffer for u2 alone; m's still goes in
+set shared [string map {"BUF u2 (.A(n), .Y(x))" "pair u2 (.i(n), .o(x))" \
+                            "BUF u4 (.A(b), .Y(z))" "pair u4 (.i(b), .o(z))"} [read_text weak.v]]
+append shared "module pair (input i, output o);\n  BUF u (.A(i), .Y(o));\nendmodule\n"
+set shared_spef [string map {"u2:" "u2/u:"} [read_text weak.spef]]
+insert_weak [write_work shared.v $shared] [write_work shared.spef $shared_spef] -60 126
+check [expr {[kept] eq {m:1}}] "a module with two instances: [kept]"
+
 # Each of these leaves n alone: only a tree that reaches every pin can be split and rebuilt
 foreach {what map} {
     "a pin missing from the RC" {"*I u3:A I\n" "" "4 u3:A 0.5\n" "" "3 n:1 u3:A 60000\n" ""}

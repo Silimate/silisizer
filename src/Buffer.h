@@ -19,6 +19,7 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -86,6 +87,7 @@ class BufferEditor {
   sta::Network* network_;
   sta::Parasitics* parasitics_;
   sta::LibertyCell* cell_;
+  const std::unordered_set<const sta::Instance*> shared_;
   sta::LibertyPort* input_ = nullptr;
   sta::LibertyPort* output_ = nullptr;
   BufferModel model_{.delay = {NAN, NAN}};  // NaN on an edge with no arc
