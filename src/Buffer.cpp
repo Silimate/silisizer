@@ -299,21 +299,25 @@ static float pinLoad(const sta::Scene* scene, const sta::Pin* pin) {
   return load;
 }
 
-// The net in `inst` that a new port, named as `outer` is, joins to `outer`
+// The net in `inst` that a port of `outer`'s name joins to it, made if missing
 static sta::Net* punch(Silisizer* sta, sta::Instance* inst, sta::Net* outer,
                        bool output) {
   sta::NetworkReader* network = sta->networkReader();
   const std::string name = network->name(outer);
+  // The port goes on the module, which a uniquified netlist instantiates once
   sta::Cell* cell = network->cell(inst);
   sta::Port* port = network->findPort(cell, name);
-  if (port)
-    return network->findNet(inst, name);  // made for an earlier pin of the part
-  port = network->makePort(cell, name);
-  network->setDirection(port, output ? sta::PortDirection::output()
-                                     : sta::PortDirection::input());
-  sta::Net* inner = sta->makeNet(name.c_str(), inst);
-  sta->connectPin(inst, port, outer);
-  network->makeTerm(network->findPin(inst, port), inner);
+  if (!port) {
+    port = network->makePort(cell, name);
+    network->setDirection(port, output ? sta::PortDirection::output()
+                                       : sta::PortDirection::input());
+  }
+  sta::Net* inner = network->findNet(inst, name);
+  if (!inner) {  // the part's first pin in this instance
+    inner = sta->makeNet(name.c_str(), inst);
+    sta->connectPin(inst, port, outer);
+    network->makeTerm(network->findPin(inst, port), inner);
+  }
   return inner;
 }
 
