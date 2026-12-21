@@ -78,6 +78,15 @@ add_test(
 )
 
 add_test(
+  NAME violator_window
+  WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+  COMMAND
+    $<TARGET_FILE:silisizer-bin>
+    -exit
+    ${CMAKE_CURRENT_SOURCE_DIR}/test_violator_window.tcl
+)
+
+add_test(
   NAME tie_order
   WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/tie_order
   COMMAND
