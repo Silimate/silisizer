@@ -45,19 +45,11 @@ jobs:
     needs: [version]
     strategy:
       matrix:
-        os:
-          [
-            {
-              name: "ubuntu",
-              runner: "ubuntu-24.04",
-              arch: "x86_64",
-            },
-            {
-              name: "macos",
-              runner: "macos-15",
-              arch: "arm64",
-            },
-          ]
+        # Pull requests skip the macOS wheel, as hosted macOS runners are scarce
+        os: >-
+          ${{ fromJSON(github.event_name == 'pull_request'
+          && '[{"name":"ubuntu","runner":"ubuntu-24.04","arch":"x86_64"}]'
+          || '[{"name":"ubuntu","runner":"ubuntu-24.04","arch":"x86_64"},{"name":"macos","runner":"macos-15","arch":"arm64"}]') }}
     name: Build and Test Binary Wheels | ${{ matrix.os.name }}
     runs-on: ${{ matrix.os.runner }}
     steps:
