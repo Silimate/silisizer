@@ -110,3 +110,21 @@ add_test(
     -exit
     "${path_spaces_script}"
 )
+
+add_executable(test_buffers insert_buffers/test_buffers.cpp)
+target_include_directories(test_buffers PRIVATE ${PROJECT_SOURCE_DIR}/src)
+target_link_libraries(test_buffers PRIVATE silisizer)
+add_test(
+  NAME buffers
+  WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/insert_buffers
+  COMMAND test_buffers
+)
+
+add_test(
+  NAME insert_buffers
+  WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/insert_buffers
+  COMMAND
+    $<TARGET_FILE:silisizer-bin>
+    -exit
+    ${CMAKE_CURRENT_SOURCE_DIR}/insert_buffers/test_insert_buffers.tcl
+)

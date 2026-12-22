@@ -14,6 +14,10 @@
 // You should have received a copy of the GNU General Public License
 // along with this program. If not, see <https://www.gnu.org/licenses/>.
 
+#pragma once
+
+#include <string>
+
 #include "sta/Sta.hh"
 
 namespace silisizer {
@@ -25,7 +29,11 @@ class Silisizer : public sta::Sta {
                bool upsize_all = false,
                bool stop_on_wns_stall = false,
                bool upsize_least = false);
+  // The number of buffers inserted, or -1 on failure
+  int insertBuffers(const char *workdir, const char *cell_name);
 };
+
+std::string reverseOpenSTANaming(std::string cellname);
 
 void dumpIcgJson(const char *path);
 

@@ -1,0 +1,240 @@
+# insert_buffers must fix what it can with the fewest buffers, write the ones it kept, and leave
+# timing a clean load of the same buffers reproduces.
+source load.tcl
+
+set workdir [file normalize [file join [pwd] work_insert_buffers]]
+set tsv [file join $workdir data inserted_buffers.tsv]
+set header "Module\tInstance\tCell\tNet\tResistor"
+set failures {}
+
+proc check {passed what} {
+    if {!$passed} { lappend ::failures $what }
+}
+
+proc read_text {path} {
+    set stream [open $path r]
+    set text [read $stream]
+    close $stream
+    return $text
+}
+
+proc read_lines {path} {
+    return [split [string trim [read_text $path]] "\n"]
+}
+
+# Write a file in the work directory and return its path
+proc write_work {name text} {
+    file mkdir $::workdir
+    set path [file join $::workdir $name]
+    set stream [open $path w]
+    puts -nonewline $stream $text
+    close $stream
+    return $path
+}
+
+# The net and resistor of each buffer kept
+proc kept {} {
+    set kept {}
+    foreach line [lrange [read_lines $::tsv] 1 end] {
+        lassign [split $line "\t"] module instance cell net resistor
+        lappend kept $net:$resistor
+    }
+    return $kept
+}
+
+# Each pin a signal gets to and when it last rises there, in ps
+proc arrivals {} {
+    set times {}
+    foreach pin [get_pins -hierarchical *] {
+        set time [get_property $pin arrival_max_rise]
+        if {$time ne "-INF"} { lappend times [list [get_full_name $pin] $time] }
+    }
+    return [concat {*}[lsort $times]]
+}
+
+proc same_arrivals {a b} {
+    foreach {pin x} $a {other y} $b {
+        if {$pin ne $other || abs($x - $y) > 0.001} { return 0 }
+    }
+    return 1
+}
+
+# Insert buffers in weak.v's design, with these output delays on y and z
+proc insert_weak {verilog spef y_delay z_delay} {
+    sta::clear_sta
+    load_design $verilog $spef 100
+    set_output_delay 39.4 -clock clk [get_ports x]
+    set_output_delay $y_delay -clock clk [get_ports y]
+    set_output_delay $z_delay -clock clk [get_ports z]
+    check [expr {[get_property [get_ports z] slack_max] < 0}] "z should fail before buffering"
+    sta::insert_buffers $::workdir BUF
+}
+
+file delete -force $workdir
+
+# A work directory that cannot be written stops the command before the design changes
+load_design top.v top.spef 250
+check [catch {sta::insert_buffers [file join [pwd] load.tcl] BUF}] "an unwritable work directory"
+check [expr {[get_cells -quiet tbuf_*] eq ""}] "an unwritable work directory should change nothing"
+
+# Both long nets fail, and the one nearer the endpoint cannot be fixed alone
+check [expr {[sta::worst_slack_cmd max] < -1e-10}] "the design should fail first"
+check [expr {[sta::insert_buffers $workdir BUF] == 3}] "it should return the number of buffers"
+check [expr {[read_lines $tsv] eq [list $header \
+    "top\ttbuf_0\tBUF\tz\t1" \
+    "top\ttbuf_1\tBUF\tz\t2" \
+    "top\ttbuf_2\tBUF\tq\t1"]}] "buffers kept: [read_lines $tsv]"
+check [expr {[get_full_name [get_nets -of_objects [get_pins tbuf_1/Y]]] eq "z"}] \
+    "the port should keep its net"
+check [expr {[sta::worst_slack_cmd max] >= 0}] "the design should meet setup"
+set live [arrivals]
+# The written netlist loads back: c gets a port for each part its pins move to
+write_verilog [file join $workdir buffered.v]
+sta::clear_sta
+
+load_design [file join $workdir buffered.v] buffered.spef 250
+set reloaded [arrivals]
+check [same_arrivals $live $reloaded] "arrivals $live, reloaded $reloaded"
+
+# A net in c that has the new net's name already stays apart from it
+set clash [string map {"BUF u2 (.A(o), .Y(p));"
+    "BUF u2 (.A(o), .Y(p));\n  BUF u3 (.A(1'b0), .Y(tbuf_0_net));"} [read_text top.v]]
+sta::clear_sta
+load_design [write_work clash.v $clash] top.spef 250
+sta::insert_buffers $workdir BUF
+check [expr {[get_full_name [get_nets -of_objects [get_pins c/u2/A]]] ne \
+             [get_full_name [get_nets -of_objects [get_pins c/u3/Y]]]}] "a name c has already"
+
+# Buffers on z would take its loads out from behind the module's pin
+foreach constraint {"set_false_path -through" "set_case_analysis 0" "set_logic_zero" \
+                        "set_disable_timing"} {
+    sta::clear_sta
+    load_design top.v top.spef 200
+    eval $constraint c/o
+    sta::insert_buffers $workdir BUF
+    check [expr {[kept] eq {q:1 q:2}}] "buffers with $constraint: [kept]"
+    # clear_sta keeps a hierarchical pin's disabled wires in the SDC, so lift them here
+    if {$constraint eq "set_disable_timing"} { unset_disable_timing c/o }
+}
+
+# As an inout port, z is a second driver of its net, which a buffer could cut off
+sta::clear_sta
+load_design [write_work top.v [string map {"output z" "inout z"} [read_text top.v]]] top.spef 250
+sta::insert_buffers $workdir BUF
+check [expr {[lsearch [kept] z:*] < 0}] "a net with two drivers: [kept]"
+
+# m's buffer saves x 11.6 ps and always stays. n's buffer on resistor 2 saves it 0.55 ps, more than
+# the search's 0.35 ps allowance but less than the trim's 0.71, which counts n's long wire to u3. It
+# stays only if y fails without it.
+foreach {y_delay z_delay buffers} {-60 189 {m:1}  -31.1 189 {m:1 n:2}} {
+    insert_weak weak.v weak.spef $y_delay $z_delay
+    set what "output delays $y_delay $z_delay"
+    check [expr {[kept] eq $buffers}] "$what: [kept]"
+    check [expr {[get_property [get_ports y] slack_max] >= 0}] "$what: y should still meet setup"
+}
+
+# A net a port drives is left alone: the timer puts part of the driving cell's delay on the wire,
+# where the plan would take it for slack
+set port_spef [read_text weak.spef]
+append port_spef "\n*D_NET a 30\n*CONN\n*P a I\n*I u0:A I\n*CAP\n1 a 1\n2 a:1 10\n3 a:2 10\n" \
+    "4 u0:A 9\n*RES\n1 a a:1 4000\n2 a:1 a:2 4000\n3 a:2 u0:A 4000\n*END\n"
+sta::clear_sta
+load_design weak.v [write_work port.spef $port_spef] 50
+set_driving_cell -lib_cell BUF [get_ports a]
+sta::insert_buffers $workdir BUF
+check [expr {[lsearch [kept] a:*] < 0}] "a net a port drives: [kept]"
+
+# A clock net a cell drives fails with the path it launches, but buffers would move the clock
+set clock_spef [read_text weak.spef]
+set clock_spef [string range $clock_spef 0 [string first "*D_NET" $clock_spef]-1]
+append clock_spef "*D_NET ck 21\n*CONN\n*I cb:Y O\n*I r1:CK I\n*I r2:CK I\n*CAP\n1 cb:Y 1\n" \
+    "2 ck:1 10\n3 r1:CK 5\n4 r2:CK 5\n*RES\n1 cb:Y ck:1 4000\n2 ck:1 r1:CK 4000\n" \
+    "3 ck:1 r2:CK 4000\n*END\n\n*D_NET q 16\n*CONN\n*I r1:Q O\n*I r2:D I\n*CAP\n1 r1:Q 1\n" \
+    "2 q:1 10\n3 r2:D 5\n*RES\n1 r1:Q q:1 8000\n2 q:1 r2:D 8000\n*END\n"
+set clock_verilog "module top (input clk, input a);\n  wire ck, q;\n  BUF cb (.A(clk), .Y(ck));\n"
+append clock_verilog "  DFF r1 (.CK(ck), .D(a), .Q(q));\n  DFF r2 (.CK(ck), .D(q));\nendmodule\n"
+sta::clear_sta
+load_design [write_work clock.v $clock_verilog] [write_work clock.spef $clock_spef] 100
+sta::insert_buffers $workdir BUF
+check [expr {[lsearch [kept] ck:*] < 0}] "a clock net a cell drives: [kept]"
+
+# Inside a module, the buffers go in the module; n's stays because x is near the worst slack
+set inner [string map {"module top" "module inner"} [read_text weak.v]]
+append inner "module top (input clk, input a, input b, output x, output y, output z);\n" \
+    "  inner w (.clk(clk), .a(a), .b(b), .x(x), .y(y), .z(z));\nendmodule\n"
+set inner_spef [string map {"*D_NET m" "*D_NET w/m" "*D_NET n" "*D_NET w/n" "n:1" "w/n:1" \
+                                "u0:" "w/u0:" "u1:" "w/u1:" "u2:" "w/u2:" "u3:" "w/u3:"} \
+                    [read_text weak.spef]]
+insert_weak [write_work inner.v $inner] [write_work inner.spef $inner_spef] -60 126
+check [expr {[read_lines $tsv] eq [list $header \
+    "inner\ttbuf_0\tBUF\tw/m\t1" \
+    "inner\ttbuf_1\tBUF\tw/n\t2"]}] "buffers in a module: [read_lines $tsv]"
+
+# u2 and u4 share a module, which can't get n's buffer for u2 alone; m's still goes in
+set shared [string map {"BUF u2 (.A(n), .Y(x))" "pair u2 (.i(n), .o(x))" \
+                            "BUF u4 (.A(b), .Y(z))" "pair u4 (.i(b), .o(z))"} [read_text weak.v]]
+append shared "module pair (input i, output o);\n  BUF u (.A(i), .Y(o));\nendmodule\n"
+set shared_spef [string map {"u2:" "u2/u:"} [read_text weak.spef]]
+insert_weak [write_work shared.v $shared] [write_work shared.spef $shared_spef] -60 126
+check [expr {[kept] eq {m:1}}] "a module with two instances: [kept]"
+
+# Each of these leaves n alone: only a tree that reaches every pin can be split and rebuilt
+foreach {what map} {
+    "a pin missing from the RC" {"*I u3:A I\n" "" "4 u3:A 0.5\n" "" "3 n:1 u3:A 60000\n" ""}
+    "a loop" {"3 n:1 u3:A 60000\n" "3 n:1 u3:A 60000\n4 u2:A u3:A 100000\n"}
+    "a node off the tree" {"4 u3:A 0.5\n" "4 u3:A 0.5\n5 n:2 0.3\n"}
+} {
+    insert_weak weak.v [write_work edited.spef [string map $map [read_text weak.spef]]] -60 126
+    check [expr {[kept] eq {m:1}}] "$what: [kept]"
+}
+
+# Pin caps already in the RC would count twice
+sta::clear_sta
+load_design top.v "" 250
+read_spef -pin_cap_included top.spef
+sta::insert_buffers $workdir BUF
+check [expr {[kept] eq {}}] "a SPEF that includes pin caps: [kept]"
+
+# n's second buffer, on resistor 4, saves x, the worst path, 0.44 ps. d's buffer saves y 0.6 ps and
+# goes, which d's long wire to w lets y afford, but x must not end slower for it.
+sta::clear_sta
+load_design side.v side.spef 100
+set_output_delay 46.25 -clock clk [get_ports x]
+set_output_delay 47.5 -clock clk [get_ports y]
+sta::insert_buffers $workdir BUF
+check [expr {[kept] eq {n:3 n:4}}] "a side branch's loss: [kept]"
+
+# y's output delay is on its rise, the buffer's faster edge, but the search charges each buffer its
+# slower edge. y is still late, so the trim holds it to the arrival walk 1 gave it, which the search
+# then finds y's buffer 1 ps short of. Walk 1's buffers stay, without a fourth on resistor 5, which
+# would also have brought y from -24 to -18 ps.
+set rise_spef [read_text weak.spef]
+set rise_spef [string range $rise_spef 0 [string first "*D_NET" $rise_spef]-1]
+append rise_spef "*D_NET n 11\n*CONN\n*I u1:Y O\n*I u2:A I\n*I u3:A I\n*CAP\n1 u1:Y 1\n" \
+    "2 n:1 2\n3 n:2 2\n4 u2:A 2\n5 n:3 2\n6 u3:A 2\n*RES\n1 u1:Y n:1 8000\n2 n:1 n:2 8000\n" \
+    "3 n:2 u2:A 8000\n4 n:1 n:3 8000\n5 n:3 u3:A 8000\n*END\n"
+sta::clear_sta
+load_design weak.v [write_work rise.spef $rise_spef] 100
+set_output_delay 40 -clock clk [get_ports x]
+set_output_delay -rise 20 -clock clk [get_ports y]
+sta::insert_buffers $workdir BUF
+check [expr {[kept] eq {n:2 n:3 n:4}}] "a late rise: [kept]"
+
+# Every path fails, but with no wire there is nothing to split
+sta::clear_sta
+load_design top.v "" 10
+set before [sta::worst_slack_cmd max]
+sta::insert_buffers $workdir BUF
+check [expr {[read_lines $tsv] eq [list $header]}] "nets with no wire should get no buffers"
+check [expr {[sta::worst_slack_cmd max] == $before}] "a design with no wire should not change"
+
+check [catch {sta::insert_buffers $workdir DFF}] "a cell that is no buffer should be refused"
+check [catch {sta::insert_buffers $workdir HALF}] "a buffer with no fall delay should be refused"
+file delete -force $workdir
+
+if {[llength $failures]} {
+    puts "INSERT_BUFFERS_TEST: FAIL"
+    foreach failure $failures { puts "  $failure" }
+    exit 1
+}
+puts "INSERT_BUFFERS_TEST: PASS"

@@ -156,6 +156,24 @@ static int silisizeTclCmd(ClientData,
   return TCL_OK;
 }
 
+// Tcl command wrapper for sta::insert_buffers, run after sizing.
+static int insertBuffersTclCmd(ClientData,
+                               Tcl_Interp *interp,
+                               int objc,
+                               Tcl_Obj *const objv[]) {
+  if (objc != 3) {
+    Tcl_WrongNumArgs(interp, 1, objv, "workdir buffer_cell");
+    return TCL_ERROR;
+  }
+  int count = sizer->insertBuffers(Tcl_GetString(objv[1]), Tcl_GetString(objv[2]));
+  if (count < 0) {
+    Tcl_SetObjResult(interp, Tcl_NewStringObj("insert_buffers failed", -1));
+    return TCL_ERROR;
+  }
+  Tcl_SetObjResult(interp, Tcl_NewIntObj(count));
+  return TCL_OK;
+}
+
 void dump_icg_json(const char *path) {
   silisizer::dumpIcgJson(path);
 }
@@ -288,6 +306,11 @@ static int silisizerTclAppInit(Tcl_Interp *interp) {
   Tcl_CreateObjCommand(interp,
                        "sta::silisize",
                        silisizeTclCmd,
+                       nullptr,
+                       nullptr);
+  Tcl_CreateObjCommand(interp,
+                       "sta::insert_buffers",
+                       insertBuffersTclCmd,
                        nullptr,
                        nullptr);
   Sta_Init(interp);
