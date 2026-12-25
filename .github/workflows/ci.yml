@@ -31,17 +31,12 @@ jobs:
   build-and-test:
     uses: Silimate/actions/.github/workflows/cpp-cmake-ci.yml@v1
     with:
+      # macOS runs nightly in test-macos.yml
+      runners: >-
+        [{"name":"Ubuntu 22.04","family":"linux","runner":"ubuntu-22.04","arch":"x86_64"}]
       install-cudd: true
       cmake-generator: Ninja
       apt-packages: >-
         wget cmake gcc tcl-dev tcl-tclreadline libeigen3-dev swig bison flex
         libfl-dev libdwarf-dev libdw-dev libelf-dev elfutils automake
         autotools-dev ninja-build
-      macos-setup: |
-        brew bundle install
-
-        echo "$(brew --prefix tcl-tk@8)/bin" >> $GITHUB_PATH
-        echo "$(brew --prefix flex)/bin" >> $GITHUB_PATH
-        echo "$(brew --prefix bison)/bin" >> $GITHUB_PATH
-        echo "CMAKE_PREFIX_PATH=$(brew --prefix tcl-tk@8):$(brew --prefix flex):$(brew --prefix bison):$(brew --prefix tcl-readline):$(brew --prefix dwarfutils):$(brew --prefix libelf)" >> $GITHUB_ENV
-        echo "CMAKE_INCLUDE_PATH=$(brew --prefix dwarfutils)/include/libdwarf-2:$(brew --prefix libelf)/include/libelf" >> $GITHUB_ENV
