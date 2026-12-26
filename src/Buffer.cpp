@@ -431,6 +431,8 @@ BufferedNet BufferEditor::readNet(sta::Vertex* driver) const {
 std::vector<sta::Instance*> BufferEditor::insert(const BufferedNet& net) {
   // Part 0 of the wire is the driver's; part i + 1 is what buffer i drives
   sta::Instance* parent = network_->instance(net.net);
+  // The net itself, unless an earlier round cut it from another
+  const sta::Net* spef_net = spef_nets_.emplace(net.net, net.net).first->second;
   std::vector<sta::Instance*> buffers;
   std::vector<sta::Net*> part_nets{net.net};
   std::vector<int> part(net.nodes.size());
@@ -442,6 +444,7 @@ std::vector<sta::Instance*> BufferEditor::insert(const BufferedNet& net) {
            network_->findNet(parent, name + "_net"));
     buffers.push_back(sta_->makeInstance(name.c_str(), cell_, parent));
     part_nets.push_back(sta_->makeNet((name + "_net").c_str(), parent));
+    spef_nets_[part_nets.back()] = spef_net;
     part[n] = buffers.size();
   }
   // The net's total cap and resistance, to give each cut its share of the cap
@@ -457,22 +460,15 @@ std::vector<sta::Instance*> BufferEditor::insert(const BufferedNet& net) {
   }
 
   // The new RCs replace the old before pins move, which leaves none to patch
-  const sta::Net* original = originals_.emplace(net.net, net.net).first->second;
   std::vector<sta::Parasitic*> part_rcs;
-  for (const sta::Net* part_net : part_nets) {
+  for (const sta::Net* part_net : part_nets)
     part_rcs.push_back(parasitics_->makeParasiticNetwork(part_net, false));
-    originals_[part_net] = original;
-  }
-  // The network caches a child net's drivers when a pin joins it, so the
-  // buffers go in first
-  for (size_t i = 0; i < buffers.size(); i++) {
-    const int above = part[net.nodes[net.cuts[i]].parent];
-    sta_->connectPin(buffers[i], input_, part_nets[above]);
-    sta_->connectPin(buffers[i], output_, part_nets[i + 1]);
-  }
   std::vector<sta::ParasiticNode*> rc_nodes;
   // The net punched into each child for each net above it
   std::map<std::pair<sta::Instance*, sta::Net*>, sta::Net*> punched;
+  // A child net caches its drivers as loads join, so the buffers drive first
+  for (size_t i = 0; i < buffers.size(); i++)
+    sta_->connectPin(buffers[i], output_, part_nets[i + 1]);
   for (size_t n = 0; n < part.size(); n++) {
     const BufferedNet::Node& node = net.nodes[n];
     sta::Net* part_net = part_nets[part[n]];
@@ -506,21 +502,19 @@ std::vector<sta::Instance*> BufferEditor::insert(const BufferedNet& net) {
                                 rc_nodes[node.parent], rc_nodes[n]);
   }
 
-  // A segment an earlier call cut ends at that cut's buffer
-  const auto position_of = [&](const sta::Pin* pin, double end) {
-    const auto found = pin ? positions_.find(network_->instance(pin))
-                           : positions_.end();
-    return found == positions_.end() ? end : found->second;
-  };
-
   // Each half of a cut segment becomes a pi model on its side of the buffer
   for (size_t i = 0; i < buffers.size(); i++) {
     const BufferedNet::Node& node = net.nodes[net.cuts[i]];
     const int above = part[node.parent];
     const int below = i + 1;
-    positions_[buffers[i]] = (position_of(net.nodes[node.parent].pin, 0) +
-                              position_of(node.pin, 1)) /
-                             2;
+    sta_->connectPin(buffers[i], input_, part_nets[above]);
+    // A segment an earlier round cut ends at that round's buffer
+    const auto from = positions_.find(net.nodes[node.parent].pin);
+    const auto to = positions_.find(node.pin);
+    const double start = from == positions_.end() ? 0 : from->second;
+    const double end = to == positions_.end() ? 1 : to->second;
+    for (const sta::LibertyPort* port : {input_, output_})
+      positions_[network_->findPin(buffers[i], port)] = (start + end) / 2;
     sta::ParasiticNode* near = rc_nodes[node.parent];
     sta::ParasiticNode* in = parasitics_->ensureParasiticNode(
         part_rcs[above], network_->findPin(buffers[i], input_), network_);
@@ -714,8 +708,7 @@ class BufferPlanner : public sta::RequiredVisitor {
   bool trim_ = false;
 };
 
-// Buffers failing data nets, round by round until one adds none, and lists the
-// buffers by their nets in the SPEF in data/inserted_buffers.tsv
+// Buffers failing data nets in rounds and lists each in inserted_buffers.tsv
 int Silisizer::insertBuffers(const char* workdir, const char* cell_name) {
   sta::Network* network = this->network();
   sta::LibertyCell* cell = network->findLibertyCell(cell_name);
@@ -742,18 +735,18 @@ int Silisizer::insertBuffers(const char* workdir, const char* cell_name) {
   }
   file << "Module\tInstance\tCell\tNet\tResistor\tPosition\n";
 
+  // The planner copies the timer's state, so the graph must exist first
+  ensureClkNetwork(cmdMode());
   int count = 0;
-  int added;
+  int last_count;
   // A round cuts a segment once, so the next can cut the halves
   do {
-    // The planner copies the timer's state, so the graph must exist first
-    ensureClkNetwork(cmdMode());
+    last_count = count;
     BufferPlanner planner(this, editor);
     // Plan each late net's cuts, then trim each cut net to the fewest buffers
     planner.walk(false);
     planner.walk(true);
 
-    added = 0;
     for (const auto& [driver, net] : planner.nets()) {
       if (net.cuts.empty()) continue;
       const std::vector<sta::Instance*> buffers = editor.insert(net);
@@ -761,16 +754,15 @@ int Silisizer::insertBuffers(const char* workdir, const char* cell_name) {
         file << reverseOpenSTANaming(
                     network->cellName(network->parent(buffers[i])))
              << "\t" << network->name(buffers[i]) << "\t" << cell->name()
-             << "\t" << network->pathName(editor.original(net.net)) << "\t"
+             << "\t" << network->pathName(editor.spefNet(net.net)) << "\t"
              << net.nodes[net.cuts[i]].resistor << "\t"
              << editor.position(buffers[i]) << "\n";
       }
-      added += buffers.size();
+      count += buffers.size();
     }
     // The timer still has the plan's delays, arrivals and required times
     delaysInvalid();
-    count += added;
-  } while (added);
+  } while (count > last_count);
   std::cout << "Inserted " << count << " buffers" << std::endl;
   file.close();
   if (file.fail()) {
