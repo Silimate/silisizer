@@ -4,7 +4,7 @@ source load.tcl
 
 set workdir [file normalize [file join [pwd] work_insert_buffers]]
 set tsv [file join $workdir data inserted_buffers.tsv]
-set header "Module\tInstance\tCell\tNet\tResistor"
+set header "Module\tInstance\tCell\tNet\tResistor\tPosition"
 set failures {}
 
 proc check {passed what} {
@@ -81,9 +81,9 @@ check [expr {[get_cells -quiet tbuf_*] eq ""}] "an unwritable work directory sho
 check [expr {[sta::worst_slack_cmd max] < -1e-10}] "the design should fail first"
 check [expr {[sta::insert_buffers $workdir BUF] == 3}] "it should return the number of buffers"
 check [expr {[read_lines $tsv] eq [list $header \
-    "top\ttbuf_0\tBUF\tz\t1" \
-    "top\ttbuf_1\tBUF\tz\t2" \
-    "top\ttbuf_2\tBUF\tq\t1"]}] "buffers kept: [read_lines $tsv]"
+    "top\ttbuf_0\tBUF\tz\t1\t0.5" \
+    "top\ttbuf_1\tBUF\tz\t2\t0.5" \
+    "top\ttbuf_2\tBUF\tq\t1\t0.5"]}] "buffers kept: [read_lines $tsv]"
 check [expr {[get_full_name [get_nets -of_objects [get_pins tbuf_1/Y]]] eq "z"}] \
     "the port should keep its net"
 check [expr {[sta::worst_slack_cmd max] >= 0}] "the design should meet setup"
@@ -167,8 +167,8 @@ set inner_spef [string map {"*D_NET m" "*D_NET w/m" "*D_NET n" "*D_NET w/n" "n:1
                     [read_text weak.spef]]
 insert_weak [write_work inner.v $inner] [write_work inner.spef $inner_spef] -60 126
 check [expr {[read_lines $tsv] eq [list $header \
-    "inner\ttbuf_0\tBUF\tw/m\t1" \
-    "inner\ttbuf_1\tBUF\tw/n\t2"]}] "buffers in a module: [read_lines $tsv]"
+    "inner\ttbuf_0\tBUF\tw/m\t1\t0.5" \
+    "inner\ttbuf_1\tBUF\tw/n\t2\t0.5"]}] "buffers in a module: [read_lines $tsv]"
 
 # u2 and u4 share a module, which can't get n's buffer for u2 alone; m's still goes in
 set shared [string map {"BUF u2 (.A(n), .Y(x))" "pair u2 (.i(n), .o(x))" \
@@ -207,7 +207,7 @@ check [expr {[kept] eq {n:3 n:4}}] "a side branch's loss: [kept]"
 # y's output delay is on its rise, the buffer's faster edge, but the search charges each buffer its
 # slower edge. y is still late, so the trim holds it to the arrival walk 1 gave it, which the search
 # then finds y's buffer 1 ps short of. Walk 1's buffers stay, without a fourth on resistor 5, which
-# would also have brought y from -24 to -18 ps.
+# would also have brought y from -24 to -18 ps. Later rounds find y still late and add three.
 set rise_spef [read_text weak.spef]
 set rise_spef [string range $rise_spef 0 [string first "*D_NET" $rise_spef]-1]
 append rise_spef "*D_NET n 11\n*CONN\n*I u1:Y O\n*I u2:A I\n*I u3:A I\n*CAP\n1 u1:Y 1\n" \
@@ -218,7 +218,44 @@ load_design weak.v [write_work rise.spef $rise_spef] 100
 set_output_delay 40 -clock clk [get_ports x]
 set_output_delay -rise 20 -clock clk [get_ports y]
 sta::insert_buffers $workdir BUF
-check [expr {[kept] eq {n:2 n:3 n:4}}] "a late rise: [kept]"
+check [expr {[kept] eq {n:2 n:3 n:4 n:4 n:5 n:4}}] "a late rise: [kept]"
+
+# The SPEF of one long wire from r1 into c, split at the buffers of these rows of the file
+proc long_spef {rows} {
+    set spef [read_text weak.spef]
+    set spef [string range $spef 0 [string first "*D_NET" $spef]-1]
+    lassign {n r1:Q 0} net from start
+    foreach row [concat [lsort -real -index 5 $rows] {{- - - - - 1}}] {
+        lassign $row module instance cell of resistor position
+        set to [expr {$instance eq "-" ? "c/r2:D" : "$instance:A"}]
+        set part [expr {$position - $start}]
+        append spef "*D_NET $net [expr {40 * $part}]\n*CONN\n*I $from O\n*I $to I\n*CAP\n" \
+            "1 $from [expr {20 * $part}]\n2 $to [expr {20 * $part}]\n*RES\n" \
+            "1 $from $to [expr {40000 * $part}]\n*END\n\n"
+        lassign [list ${instance}_net $instance:Y $position] net from start
+    }
+    return $spef
+}
+
+# One round cuts a segment once, so a long one takes several: 1 buffer, then 2, then 4. Each round
+# must time the wire the last one left, though its load is in a module below.
+set long "module child (input clk, input d);\n  DFF r2 (.CK(clk), .D(d));\nendmodule\n"
+append long "module top (input clk, input a);\n  wire n;\n  DFF r1 (.CK(clk), .D(a), .Q(n));\n" \
+    "  child c (.clk(clk), .d(n));\nendmodule\n"
+sta::clear_sta
+load_design [write_work long.v $long] [write_work long.spef [long_spef {}]] 100
+sta::insert_buffers $workdir BUF
+set rows {}
+foreach line [lrange [read_lines $tsv] 1 end] { lappend rows [split $line "\t"] }
+check [expr {[kept] eq {n:1 n:1 n:1 n:1 n:1 n:1 n:1} &&
+             [lsort -real [lmap row $rows {lindex $row 5}]] eq
+             {0.125 0.25 0.375 0.5 0.625 0.75 0.875}}] "rounds on a long wire: $rows"
+set live [arrivals]
+write_verilog [file join $workdir rounds.v]
+sta::clear_sta
+load_design [file join $workdir rounds.v] [write_work rounds.spef [long_spef $rows]] 100
+set reloaded [arrivals]
+check [same_arrivals $live $reloaded] "rounds: arrivals $live, reloaded $reloaded"
 
 # Every path fails, but with no wire there is nothing to split
 sta::clear_sta

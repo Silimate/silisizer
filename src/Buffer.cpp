@@ -457,9 +457,19 @@ std::vector<sta::Instance*> BufferEditor::insert(const BufferedNet& net) {
   }
 
   // The new RCs replace the old before pins move, which leaves none to patch
+  const sta::Net* original = originals_.emplace(net.net, net.net).first->second;
   std::vector<sta::Parasitic*> part_rcs;
-  for (const sta::Net* part_net : part_nets)
+  for (const sta::Net* part_net : part_nets) {
     part_rcs.push_back(parasitics_->makeParasiticNetwork(part_net, false));
+    originals_[part_net] = original;
+  }
+  // The network caches a child net's drivers when a pin joins it, so the
+  // buffers go in first
+  for (size_t i = 0; i < buffers.size(); i++) {
+    const int above = part[net.nodes[net.cuts[i]].parent];
+    sta_->connectPin(buffers[i], input_, part_nets[above]);
+    sta_->connectPin(buffers[i], output_, part_nets[i + 1]);
+  }
   std::vector<sta::ParasiticNode*> rc_nodes;
   // The net punched into each child for each net above it
   std::map<std::pair<sta::Instance*, sta::Net*>, sta::Net*> punched;
@@ -496,13 +506,21 @@ std::vector<sta::Instance*> BufferEditor::insert(const BufferedNet& net) {
                                 rc_nodes[node.parent], rc_nodes[n]);
   }
 
+  // A segment an earlier call cut ends at that cut's buffer
+  const auto position_of = [&](const sta::Pin* pin, double end) {
+    const auto found = pin ? positions_.find(network_->instance(pin))
+                           : positions_.end();
+    return found == positions_.end() ? end : found->second;
+  };
+
   // Each half of a cut segment becomes a pi model on its side of the buffer
   for (size_t i = 0; i < buffers.size(); i++) {
     const BufferedNet::Node& node = net.nodes[net.cuts[i]];
     const int above = part[node.parent];
     const int below = i + 1;
-    sta_->connectPin(buffers[i], input_, part_nets[above]);
-    sta_->connectPin(buffers[i], output_, part_nets[below]);
+    positions_[buffers[i]] = (position_of(net.nodes[node.parent].pin, 0) +
+                              position_of(node.pin, 1)) /
+                             2;
     sta::ParasiticNode* near = rc_nodes[node.parent];
     sta::ParasiticNode* in = parasitics_->ensureParasiticNode(
         part_rcs[above], network_->findPin(buffers[i], input_), network_);
@@ -696,7 +714,8 @@ class BufferPlanner : public sta::RequiredVisitor {
   bool trim_ = false;
 };
 
-// Buffers failing data nets and lists the buffers in data/inserted_buffers.tsv
+// Buffers failing data nets, round by round until one adds none, and lists the
+// buffers by their nets in the SPEF in data/inserted_buffers.tsv
 int Silisizer::insertBuffers(const char* workdir, const char* cell_name) {
   sta::Network* network = this->network();
   sta::LibertyCell* cell = network->findLibertyCell(cell_name);
@@ -721,30 +740,37 @@ int Silisizer::insertBuffers(const char* workdir, const char* cell_name) {
     std::cerr << "insert_buffers: cannot write " << path << std::endl;
     return -1;
   }
-  file << "Module\tInstance\tCell\tNet\tResistor\n";
-
-  // The planner copies the timer's state, so the graph must exist first
-  ensureClkNetwork(cmdMode());
-  BufferPlanner planner(this, editor);
-  // Plan each late net's cuts, then trim each cut net to the fewest buffers
-  planner.walk(false);
-  planner.walk(true);
+  file << "Module\tInstance\tCell\tNet\tResistor\tPosition\n";
 
   int count = 0;
-  for (const auto& [driver, net] : planner.nets()) {
-    if (net.cuts.empty()) continue;
-    const std::vector<sta::Instance*> buffers = editor.insert(net);
-    for (size_t i = 0; i < buffers.size(); i++) {
-      file << reverseOpenSTANaming(
-                  network->cellName(network->parent(buffers[i])))
-           << "\t" << network->name(buffers[i]) << "\t" << cell->name() << "\t"
-           << network->pathName(net.net) << "\t"
-           << net.nodes[net.cuts[i]].resistor << "\n";
+  int added;
+  // A round cuts a segment once, so the next can cut the halves
+  do {
+    // The planner copies the timer's state, so the graph must exist first
+    ensureClkNetwork(cmdMode());
+    BufferPlanner planner(this, editor);
+    // Plan each late net's cuts, then trim each cut net to the fewest buffers
+    planner.walk(false);
+    planner.walk(true);
+
+    added = 0;
+    for (const auto& [driver, net] : planner.nets()) {
+      if (net.cuts.empty()) continue;
+      const std::vector<sta::Instance*> buffers = editor.insert(net);
+      for (size_t i = 0; i < buffers.size(); i++) {
+        file << reverseOpenSTANaming(
+                    network->cellName(network->parent(buffers[i])))
+             << "\t" << network->name(buffers[i]) << "\t" << cell->name()
+             << "\t" << network->pathName(editor.original(net.net)) << "\t"
+             << net.nodes[net.cuts[i]].resistor << "\t"
+             << editor.position(buffers[i]) << "\n";
+      }
+      added += buffers.size();
     }
-    count += buffers.size();
-  }
-  // The timer still has the plan's delays, arrivals and required times
-  delaysInvalid();
+    // The timer still has the plan's delays, arrivals and required times
+    delaysInvalid();
+    count += added;
+  } while (added);
   std::cout << "Inserted " << count << " buffers" << std::endl;
   file.close();
   if (file.fail()) {
