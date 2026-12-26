@@ -9,8 +9,12 @@ module block (input clk, input d, output o);
   child c (.clk(clk), .i(n), .o(o));
 endmodule
 
+module wrap (input clk, input d, output o);
+  block b (.clk(clk), .d(d), .o(o));
+endmodule
+
 module top (input clk, input a);
-  wire m;
-  block b (.clk(clk), .d(a), .o(m));
-  DFF r2 (.CK(clk), .D(m));
+  wire x;
+  wrap w (.clk(clk), .d(a), .o(x));
+  DFF r2 (.CK(clk), .D(x));
 endmodule

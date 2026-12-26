@@ -389,8 +389,7 @@ BufferedNet BufferEditor::readNet(sta::Vertex* driver) const {
   if (!root || parasitics_->includesPinCaps(rc) ||
       network_->drivers(parasitics_->net(rc))->size() > 1)
     return {};
-  const sta::Net* rc_net = parasitics_->net(rc);
-  BufferedNet net{.net = topNet(network_, rc_net), .rc_net = rc_net};
+  BufferedNet net{.net = topNet(network_, parasitics_->net(rc))};
 
   // Walk the tree out from the driver
   sta::ParasiticNodeResistorMap touching =
@@ -467,11 +466,12 @@ std::vector<sta::Instance*> BufferEditor::insert(const BufferedNet& net) {
     ohms += node.ohms;
   }
 
-  // The new RCs replace the old before pins move, which leaves none to patch
+  // The new RCs replace the old before pins move, which leaves none to patch.
+  // OpenSTA looks each up under its highest net.
   std::vector<sta::Parasitic*> part_rcs;
   for (const sta::Net* part_net : part_nets)
     part_rcs.push_back(parasitics_->makeParasiticNetwork(
-        part_net == net.net ? net.rc_net : part_net, false));
+        network_->highestConnectedNet(part_net), false));
   std::vector<sta::ParasiticNode*> rc_nodes;
   // The net punched into each child for each net above it
   std::map<std::pair<sta::Instance*, sta::Net*>, sta::Net*> punched;
@@ -752,7 +752,7 @@ int Silisizer::insertBuffers(const char* workdir, const char* cell_name) {
            << "\t" << network->name(buffers[i]) << "\t" << cell->name() << "\t"
            << network->pathName(net.net) << "\t"
            << net.nodes[net.cuts[i]].resistor << "\t"
-           << network->pathName(net.rc_net) << "\n";
+           << network->pathName(network->highestConnectedNet(net.net)) << "\n";
     }
     count += buffers.size();
   }

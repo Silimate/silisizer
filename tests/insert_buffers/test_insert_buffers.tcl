@@ -59,6 +59,10 @@ proc same_arrivals {a b} {
     return 1
 }
 
+proc slacks {pins} {
+    return [lmap pin $pins { get_property [get_pins $pin] slack_max }]
+}
+
 # Insert buffers in weak.v's design, with these output delays on y and z
 proc insert_weak {verilog spef y_delay z_delay} {
     sta::clear_sta
@@ -170,28 +174,27 @@ check [expr {[read_lines $tsv] eq [list $header \
     "inner\ttbuf_0\tBUF\tw/m\t1\tw/m" \
     "inner\ttbuf_1\tBUF\tw/n\t2\tw/n"]}] "buffers in a module: [read_lines $tsv]"
 
-# The wire from r1 goes through c to r2, so it has a net in b and one in top, and OpenSTA keeps its RC
-# under the first by name. Either way its buffers go in top and time as in the same design flat.
+# The wire from r1 goes through c to r2, so it has a net in w/b and one in top, and OpenSTA keeps
+# its RC under the first by name. Either way its buffers go in top and time as in the design flat.
 set flat_verilog "module top (input clk, input a);\n  wire n;\n  DFF r1 (.CK(clk), .D(a), .Q(n));\n"
 append flat_verilog "  DFF r2 (.CK(clk), .D(n));\n  DFF r3 (.CK(clk), .D(n));\nendmodule\n"
-set flat_spef [string map {"b/c/" "" "b/" ""} [read_text through.spef]]
+set flat_spef [string map {"w/b/c/" "" "w/b/" ""} [read_text through.spef]]
 sta::clear_sta
 load_design [write_work flat.v $flat_verilog] [write_work flat.spef $flat_spef] 100
 sta::insert_buffers $workdir BUF
-set flat [list [get_property [get_pins r2/D] slack_max] [get_property [get_pins r3/D] slack_max]]
-foreach {net wire} {m b/n  a_n a_n} {
+set flat [slacks {r2/D r3/D}]
+foreach {net wire} {x w/b/n  a_n a_n} {
     sta::clear_sta
-    load_design [write_work through.v [string map "(m) ($net) {wire m} {wire $net}" \
+    load_design [write_work through.v [string map "(x) ($net) {wire x} {wire $net}" \
                                            [read_text through.v]]] \
-        [write_work through.spef [string map [list b/n $wire] [read_text through.spef]]] 100
+        [write_work through.spef [string map [list w/b/n $wire] [read_text through.spef]]] 100
     sta::insert_buffers $workdir BUF
     check [expr {[read_lines $tsv] eq [list $header \
         "top\ttbuf_0\tBUF\t$net\t2\t$wire" \
         "top\ttbuf_1\tBUF\t$net\t3\t$wire" \
         "top\ttbuf_2\tBUF\t$net\t4\t$wire"]}] "a wire through a module: [read_lines $tsv]"
-    set slacks [list [get_property [get_pins r2/D] slack_max] \
-                    [get_property [get_pins b/c/r3/D] slack_max]]
-    check [expr {$slacks eq $flat}] "a wire through a module, RC under $wire: $slacks, flat $flat"
+    set got [slacks {r2/D w/b/c/r3/D}]
+    check [expr {$got eq $flat}] "a wire through a module, RC under $wire: $got, flat $flat"
 }
 
 # u2 and u4 share a module, which can't get n's buffer for u2 alone; m's still goes in
