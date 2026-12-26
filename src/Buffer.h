@@ -42,7 +42,9 @@ struct BufferedNet {
     float ohms;           // and its resistance
   };
 
-  sta::Net* net = nullptr;
+  sta::Net* net = nullptr;  // in the module that holds every pin
+  // The net OpenSTA keeps the RC under, which may be in a module below
+  const sta::Net* rc_net = nullptr;
   std::vector<Node> nodes;  // the driver first, parents before children
   // The driver's wire edge to each load, and the load's node
   std::vector<std::pair<sta::Edge*, int>> loads;

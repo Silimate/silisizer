@@ -4,7 +4,7 @@ source load.tcl
 
 set workdir [file normalize [file join [pwd] work_insert_buffers]]
 set tsv [file join $workdir data inserted_buffers.tsv]
-set header "Module\tInstance\tCell\tNet\tResistor"
+set header "Module\tInstance\tCell\tNet\tResistor\tWire"
 set failures {}
 
 proc check {passed what} {
@@ -81,9 +81,9 @@ check [expr {[get_cells -quiet tbuf_*] eq ""}] "an unwritable work directory sho
 check [expr {[sta::worst_slack_cmd max] < -1e-10}] "the design should fail first"
 check [expr {[sta::insert_buffers $workdir BUF] == 3}] "it should return the number of buffers"
 check [expr {[read_lines $tsv] eq [list $header \
-    "top\ttbuf_0\tBUF\tz\t1" \
-    "top\ttbuf_1\tBUF\tz\t2" \
-    "top\ttbuf_2\tBUF\tq\t1"]}] "buffers kept: [read_lines $tsv]"
+    "top\ttbuf_0\tBUF\tz\t1\tz" \
+    "top\ttbuf_1\tBUF\tz\t2\tz" \
+    "top\ttbuf_2\tBUF\tq\t1\tq"]}] "buffers kept: [read_lines $tsv]"
 check [expr {[get_full_name [get_nets -of_objects [get_pins tbuf_1/Y]]] eq "z"}] \
     "the port should keep its net"
 check [expr {[sta::worst_slack_cmd max] >= 0}] "the design should meet setup"
@@ -167,8 +167,32 @@ set inner_spef [string map {"*D_NET m" "*D_NET w/m" "*D_NET n" "*D_NET w/n" "n:1
                     [read_text weak.spef]]
 insert_weak [write_work inner.v $inner] [write_work inner.spef $inner_spef] -60 126
 check [expr {[read_lines $tsv] eq [list $header \
-    "inner\ttbuf_0\tBUF\tw/m\t1" \
-    "inner\ttbuf_1\tBUF\tw/n\t2"]}] "buffers in a module: [read_lines $tsv]"
+    "inner\ttbuf_0\tBUF\tw/m\t1\tw/m" \
+    "inner\ttbuf_1\tBUF\tw/n\t2\tw/n"]}] "buffers in a module: [read_lines $tsv]"
+
+# The wire from r1 goes through c to r2, so it has a net in b and one in top, and OpenSTA keeps its RC
+# under the first by name. Either way its buffers go in top and time as in the same design flat.
+set flat_verilog "module top (input clk, input a);\n  wire n;\n  DFF r1 (.CK(clk), .D(a), .Q(n));\n"
+append flat_verilog "  DFF r2 (.CK(clk), .D(n));\n  DFF r3 (.CK(clk), .D(n));\nendmodule\n"
+set flat_spef [string map {"b/c/" "" "b/" ""} [read_text through.spef]]
+sta::clear_sta
+load_design [write_work flat.v $flat_verilog] [write_work flat.spef $flat_spef] 100
+sta::insert_buffers $workdir BUF
+set flat [list [get_property [get_pins r2/D] slack_max] [get_property [get_pins r3/D] slack_max]]
+foreach {net wire} {m b/n  a_n a_n} {
+    sta::clear_sta
+    load_design [write_work through.v [string map "(m) ($net) {wire m} {wire $net}" \
+                                           [read_text through.v]]] \
+        [write_work through.spef [string map [list b/n $wire] [read_text through.spef]]] 100
+    sta::insert_buffers $workdir BUF
+    check [expr {[read_lines $tsv] eq [list $header \
+        "top\ttbuf_0\tBUF\t$net\t2\t$wire" \
+        "top\ttbuf_1\tBUF\t$net\t3\t$wire" \
+        "top\ttbuf_2\tBUF\t$net\t4\t$wire"]}] "a wire through a module: [read_lines $tsv]"
+    set slacks [list [get_property [get_pins r2/D] slack_max] \
+                    [get_property [get_pins b/c/r3/D] slack_max]]
+    check [expr {$slacks eq $flat}] "a wire through a module, RC under $wire: $slacks, flat $flat"
+}
 
 # u2 and u4 share a module, which can't get n's buffer for u2 alone; m's still goes in
 set shared [string map {"BUF u2 (.A(n), .Y(x))" "pair u2 (.i(n), .o(x))" \
