@@ -67,10 +67,12 @@ static double worstSlack(const BufferedNet& net,
   return worst;
 }
 
-// A made-up tree of up to 9 segments, some of them joins with no length.
+// A made-up tree of up to 9 segments, some of them joins with no length, and
+// half of the trees behind a port's driving cell.
 static BufferedNet randomTree(std::mt19937& random,
                               std::vector<double>& required) {
   BufferedNet net;
+  net.drive = random() % 2 * 500.0 * (random() % 9);
   const int count = 2 + random() % 9;
   for (int n = 0; n < count; n++) {
     const int parent = n ? static_cast<int>(random() % n) : 0;
