@@ -4,7 +4,7 @@ source load.tcl
 
 set workdir [file normalize [file join [pwd] work_insert_buffers]]
 set tsv [file join $workdir data inserted_buffers.tsv]
-set header "Module\tInstance\tCell\tNet\tResistor\tWire"
+set header "Module\tInstance\tCell\tNet\tResistor\tPosition\tWire"
 set failures {}
 
 proc check {passed what} {
@@ -85,9 +85,9 @@ check [expr {[get_cells -quiet tbuf_*] eq ""}] "an unwritable work directory sho
 check [expr {[sta::worst_slack_cmd max] < -1e-10}] "the design should fail first"
 check [expr {[sta::insert_buffers $workdir BUF] == 3}] "it should return the number of buffers"
 check [expr {[read_lines $tsv] eq [list $header \
-    "top\ttbuf_0\tBUF\tz\t1\tz" \
-    "top\ttbuf_1\tBUF\tz\t2\tz" \
-    "top\ttbuf_2\tBUF\tq\t1\tq"]}] "buffers kept: [read_lines $tsv]"
+    "top\ttbuf_0\tBUF\tz\t1\t0.5\tz" \
+    "top\ttbuf_1\tBUF\tz\t2\t0.5\tz" \
+    "top\ttbuf_2\tBUF\tq\t1\t0.5\tq"]}] "buffers kept: [read_lines $tsv]"
 check [expr {[get_full_name [get_nets -of_objects [get_pins tbuf_1/Y]]] eq "z"}] \
     "the port should keep its net"
 check [expr {[sta::worst_slack_cmd max] >= 0}] "the design should meet setup"
@@ -171,8 +171,8 @@ set inner_spef [string map {"*D_NET m" "*D_NET w/m" "*D_NET n" "*D_NET w/n" "n:1
                     [read_text weak.spef]]
 insert_weak [write_work inner.v $inner] [write_work inner.spef $inner_spef] -60 126
 check [expr {[read_lines $tsv] eq [list $header \
-    "inner\ttbuf_0\tBUF\tw/m\t1\tw/m" \
-    "inner\ttbuf_1\tBUF\tw/n\t2\tw/n"]}] "buffers in a module: [read_lines $tsv]"
+    "inner\ttbuf_0\tBUF\tw/m\t1\t0.5\tw/m" \
+    "inner\ttbuf_1\tBUF\tw/n\t2\t0.5\tw/n"]}] "buffers in a module: [read_lines $tsv]"
 
 # The wire from r1 goes through c to r2, so it has a net in w/b and one in top, and OpenSTA keeps
 # its RC under the first by name. Either way its buffers go in top and time as in the design flat.
@@ -190,9 +190,11 @@ foreach {net wire} {x w/b/n  a_n a_n} {
         [write_work through.spef [string map [list w/b/n $wire] [read_text through.spef]]] 100
     sta::insert_buffers $workdir BUF
     check [expr {[read_lines $tsv] eq [list $header \
-        "top\ttbuf_0\tBUF\t$net\t2\t$wire" \
-        "top\ttbuf_1\tBUF\t$net\t3\t$wire" \
-        "top\ttbuf_2\tBUF\t$net\t4\t$wire"]}] "a wire through a module: [read_lines $tsv]"
+        "top\ttbuf_0\tBUF\t$net\t2\t0.5\t$wire" \
+        "top\ttbuf_1\tBUF\t$net\t3\t0.5\t$wire" \
+        "top\ttbuf_2\tBUF\t$net\t4\t0.5\t$wire" \
+        "top\ttbuf_3\tBUF\t$net\t2\t0.75\t$wire" \
+        "top\ttbuf_4\tBUF\t$net\t4\t0.75\t$wire"]}] "a wire through a module: [read_lines $tsv]"
     set got [slacks {r2/D w/b/c/r3/D}]
     check [expr {$got eq $flat}] "a wire through a module, RC under $wire: $got, flat $flat"
 }
@@ -234,7 +236,7 @@ check [expr {[kept] eq {n:3 n:4}}] "a side branch's loss: [kept]"
 # y's output delay is on its rise, the buffer's faster edge, but the search charges each buffer its
 # slower edge. y is still late, so the trim holds it to the arrival walk 1 gave it, which the search
 # then finds y's buffer 1 ps short of. Walk 1's buffers stay, without a fourth on resistor 5, which
-# would also have brought y from -24 to -18 ps.
+# would also have brought y from -24 to -18 ps. x and y stay late, so round 2 adds two, round 3 one.
 set rise_spef [read_text weak.spef]
 set rise_spef [string range $rise_spef 0 [string first "*D_NET" $rise_spef]-1]
 append rise_spef "*D_NET n 11\n*CONN\n*I u1:Y O\n*I u2:A I\n*I u3:A I\n*CAP\n1 u1:Y 1\n" \
@@ -245,7 +247,23 @@ load_design weak.v [write_work rise.spef $rise_spef] 100
 set_output_delay 40 -clock clk [get_ports x]
 set_output_delay -rise 20 -clock clk [get_ports y]
 sta::insert_buffers $workdir BUF
-check [expr {[kept] eq {n:2 n:3 n:4}}] "a late rise: [kept]"
+check [expr {[kept] eq {n:2 n:3 n:4 n:4 n:5 n:4}}] "a late rise: [kept]"
+
+# A round cuts a segment once, so a long one takes three: 1 buffer, then 2, then 4. Each must time
+# the wire the last one left, though its load is in c. The wire ends up as 8 parts of 15 ps (5000
+# ohms into 3 fF) and 7 buffers of 10 ps, after r1's 20 ps.
+set long_spef [read_text weak.spef]
+set long_spef [string range $long_spef 0 [string first "*D_NET" $long_spef]-1]
+append long_spef "*D_NET q 40\n*CONN\n*I r1:Q O\n*I c/u1:A I\n*CAP\n1 r1:Q 20\n2 c/u1:A 20\n" \
+    "*RES\n1 r1:Q c/u1:A 40000\n*END\n"
+sta::clear_sta
+load_design top.v [write_work long.spef $long_spef] 100
+sta::insert_buffers $workdir BUF
+set rows [lmap line [lrange [read_lines $tsv] 1 end] {lrange [split $line "\t"] 3 5}]
+check [expr {$rows eq [list {q 1 0.5} {q 1 0.25} {q 1 0.75} \
+    {q 1 0.125} {q 1 0.625} {q 1 0.375} {q 1 0.875}]}] "a long wire: $rows"
+set time [get_property [get_pins c/u1/A] arrival_max_rise]
+check [expr {abs($time - 210) < 0.001}] "a long wire: $time ps to its load"
 
 # Every path fails, but with no wire there is nothing to split
 sta::clear_sta
