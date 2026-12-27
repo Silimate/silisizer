@@ -657,9 +657,8 @@ class BufferPlanner : public sta::RequiredVisitor {
     // The slack the cuts must reach: the net's own in walk 1, setup in the trim
     const double wanted = trim_ ? 0 : worstSlack(driver);
     const sta::VertexId id = graph_->id(driver);
-    // Walk 1 reads each late data net a cell drives; the trim revisits them
-    if (wanted < 0 && !network_->isTopLevelPort(driver->pin()) &&
-        !sta_->isClock(driver->pin(), sta_->cmdMode()) &&
+    // Walk 1 reads each late data net; the trim revisits them
+    if (wanted < 0 && !sta_->isClock(driver->pin(), sta_->cmdMode()) &&
         !constrained_.contains(driver->pin()))
       nets_[id] = editor_.readNet(driver);
     const auto found = nets_.find(id);
