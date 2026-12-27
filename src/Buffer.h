@@ -19,11 +19,13 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <unordered_map>
 #include <unordered_set>
 #include <utility>
 #include <vector>
 
 #include "Silisizer.h"
+#include "sta/Network.hh"
 #include "sta/Transition.hh"
 
 namespace silisizer {
@@ -81,6 +83,14 @@ class BufferEditor {
   const BufferModel& model() const { return model_; }
   // Returns the buffer at each cut. The caller invalidates the timing.
   std::vector<sta::Instance*> insert(const BufferedNet& net);
+  // The SPEF net that a net insert has cut is a piece of
+  const sta::Net* spefNet(const sta::Net* net) const {
+    return spef_nets_.at(net);
+  }
+  // How far along its SPEF segment a buffer is, 0 at the driver's end to 1
+  double position(const sta::Instance* buffer) const {
+    return positions_.at(network_->findPin(buffer, input_));
+  }
 
  private:
   Silisizer* sta_;
@@ -92,6 +102,8 @@ class BufferEditor {
   sta::LibertyPort* output_ = nullptr;
   BufferModel model_{.delay = {NAN, NAN}};  // NaN on an edge with no arc
   int next_name_ = 0;
+  std::unordered_map<const sta::Net*, const sta::Net*> spef_nets_;
+  std::unordered_map<const sta::Pin*, double> positions_;  // by buffer pin
 };
 
 }  // namespace silisizer
