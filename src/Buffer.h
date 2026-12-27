@@ -46,7 +46,6 @@ struct BufferedNet {
 
   sta::Net* net = nullptr;  // in the module that holds every pin
   std::vector<Node> nodes;  // the driver first, parents before children
-  double drive = 0;  // the ohms of a port's driving cell, before the wire
   // The driver's wire edge to each load, and the load's node
   std::vector<std::pair<sta::Edge*, int>> loads;
   std::vector<int> cuts;  // each before the cuts below it

@@ -22,7 +22,6 @@
 #include <fstream>
 #include <iostream>
 #include <map>
-#include <numbers>
 #include <string>
 #include <tuple>
 #include <unordered_map>
@@ -126,7 +125,6 @@ std::vector<double> wireDelays(const BufferedNet& net,
     below[net.nodes[n].parent] += cut[n] ? buffer.load : below[n];
   }
   std::vector<double> delays(net.nodes.size());
-  delays[0] = net.drive * (net.nodes[0].load + below[0]);
   for (size_t n = 1; n < delays.size(); n++) {
     const BufferedNet::Node& node = net.nodes[n];
     // A cut's near half drives the buffer, and its far half the wire below
@@ -194,8 +192,8 @@ static std::vector<Choice> search(const BufferedNet& net,
     }
     const size_t unbuffered = above.size();
     above.insert(above.end(), buffered.begin(), buffered.end());
-    const bool wired = node.parent > 0 || net.drive > 0;
-    prune(above, {unbuffered, above.size()}, wired, counted, least_slack);
+    prune(above, {unbuffered, above.size()}, node.parent > 0, counted,
+          least_slack);
     settle(above, cut_steps);
     std::vector<Choice>& parent = choices[node.parent];
     // A side with no choices leaves none at the driver
@@ -236,25 +234,20 @@ static std::vector<Choice> search(const BufferedNet& net,
       }
       ends.push_back(joined.size());
     }
-    prune(joined, ends, wired, counted, least_slack);
+    prune(joined, ends, node.parent > 0, counted, least_slack);
     settle(joined, cut_steps);
     parent = joined;
   }
-  // A port's driving cell is slowed by the load the cuts leave it
-  for (Choice& choice : choices[0]) choice.slack -= net.drive * choice.load;
-  std::erase_if(choices[0], [&](const Choice& choice) {
-    return choice.slack < least_slack;
-  });
   return std::move(choices[0]);
 }
 
 Option findCuts(const BufferedNet& net, const std::vector<double>& required,
                 const BufferModel& buffer, double cell, double wanted) {
   std::vector<CutStep> cut_steps;
-  // A count-blind pass keeps few choices, one with the most slack of any
-  const Choice most = std::ranges::max(
-      search(net, required, buffer, false, SIZE_MAX, -INFINITY, cut_steps), {},
-      &Choice::slack);
+  // A count-blind pass keeps few choices; its last has the most slack of any
+  const Choice most =
+      search(net, required, buffer, false, SIZE_MAX, -INFINITY, cut_steps)
+          .back();
   // No cuts if even the most slack misses `wanted`
   if (most.slack < wanted) return {.slack = most.slack};
   // Meet setup if any cuts can, else come within the allowance of the best
@@ -659,28 +652,6 @@ class BufferPlanner : public sta::RequiredVisitor {
     return cell;
   }
 
-  // Finds a port net's drive, and returns each load's delay now, before cuts
-  std::vector<double> portDelays(BufferedNet& net,
-                                 sta::DcalcAPIndex late) const {
-    std::vector<double> delays =
-        wireDelays(net, editor_.model(), sta::RiseFall::fall());
-    // The timer takes a step's midpoint, ln 2 of the wire's Elmore delay, and
-    // adds the load's delay in the port's driving cell
-    for (double& delay : delays) delay *= std::numbers::ln2;
-    double cell = INFINITY;
-    for (const auto& [edge, n] : net.loads) {
-      for (const sta::RiseFall* rf : sta::RiseFall::range())
-        cell = std::min(
-            cell, sta::delayAsFloat(graph_->wireArcDelay(edge, rf, late)) -
-                      delays[n]);
-    }
-    for (double& delay : delays) delay += cell;
-    double load = 0;
-    for (const BufferedNet::Node& node : net.nodes) load += node.load;
-    if (cell > TIME_ROUNDING) net.drive = cell / load;
-    return delays;
-  }
-
   // Choose a net's cuts. False if they stay as they are.
   bool planNet(sta::Vertex* driver) {
     // The slack the cuts must reach: the net's own in walk 1, setup in the trim
@@ -704,10 +675,6 @@ class BufferPlanner : public sta::RequiredVisitor {
       loss += ALLOWED_LOSS *
               (cell + std::ranges::max(wireDelays(net, editor_.model(),
                                                   sta::RiseFall::fall())));
-    // For a port, only the delay that its wire and drive account for
-    std::vector<double> known(net.nodes.size(), INFINITY);
-    if (!trim_ && network_->isTopLevelPort(driver->pin()))
-      known = portDelays(net, late);
     // The time each load allows after the signal leaves the driver
     std::vector<double> required(net.nodes.size(), INFINITY);
     for (const auto& [edge, n] : net.loads) {
@@ -715,10 +682,9 @@ class BufferPlanner : public sta::RequiredVisitor {
       sta::VertexPathIterator paths = latePaths(load);
       while (paths.hasNext()) {
         const sta::Path* path = paths.next();
-        const double delay = sta::delayAsFloat(
-            graph_->wireArcDelay(edge, path->transition(this), late));
-        const double time =
-            sta::delayAsFloat(path->slack(this)) + std::min(delay, known[n]);
+        const double time = sta::delayAsFloat(path->slack(this)) +
+                            sta::delayAsFloat(graph_->wireArcDelay(
+                                edge, path->transition(this), late));
         required[n] = std::min(required[n], time);
       }
       // A late load may lose the allowance plus what later nets lost

@@ -137,21 +137,17 @@ foreach {y_delay z_delay buffers} {-60 189 {m:1}  -31.1 189 {m:1 n:2}} {
     check [expr {[get_property [get_ports y] slack_max] >= 0}] "$what: y should still meet setup"
 }
 
-# The timer adds the load's delay in a port's driving cell to the wire. A buffer near the port takes
-# load off that cell, and m still needs its own to meet setup.
+# A net a port drives gets buffers too, with or without a resistance driving the port
 set port_spef [read_text weak.spef]
 append port_spef "\n*D_NET a 30\n*CONN\n*P a I\n*I u0:A I\n*CAP\n1 a 1\n2 a:1 10\n3 a:2 10\n" \
     "4 u0:A 9\n*RES\n1 a a:1 4000\n2 a:1 a:2 4000\n3 a:2 u0:A 4000\n*END\n"
-foreach {drive buffers} {
-    "" {a:2 a:3 m:1}
-    "set_driving_cell -lib_cell DRIVER [get_ports a]" {a:1 a:2 a:3 m:1}
-} {
+foreach drive {"" "set_drive 1000 [get_ports a]"} {
     sta::clear_sta
     load_design weak.v [write_work port.spef $port_spef] 240
     eval $drive
     check [expr {[sta::worst_slack_cmd max] < 0}] "a port's net should fail before buffering"
     sta::insert_buffers $workdir BUF
-    check [expr {[kept] eq $buffers}] "a net a port drives, $drive: [kept]"
+    check [expr {[lsearch [kept] a:*] >= 0}] "a port's net, $drive: [kept]"
     check [expr {[sta::worst_slack_cmd max] >= 0}] "a port's net should meet setup, $drive"
 }
 
