@@ -335,6 +335,15 @@ static sta::Net* punch(Silisizer* sta, sta::Instance* inst, sta::Net* outer,
   return inner;
 }
 
+// The wire's net in the module that holds all its pins, `net` if it is there
+static sta::Net* topNet(const sta::Network* network, const sta::Net* net) {
+  sta::NetSet nets(network);
+  network->connectedNets(net, &nets);
+  for (const sta::Net* other : nets)
+    if (!network->isInside(other, network->instance(net))) net = other;
+  return const_cast<sta::Net*>(net);
+}
+
 // Unhooks emptied child nets from their ports; no wire or RC runs through them
 static void unlink(Silisizer* sta, sta::Net* net, const sta::Instance* owner) {
   sta::NetworkReader* network = sta->networkReader();
@@ -344,6 +353,7 @@ static void unlink(Silisizer* sta, sta::Net* net, const sta::Instance* owner) {
     sta::Pin* port = !pins->hasNext() && terms->hasNext()
                          ? network->pin(terms->next())
                          : nullptr;
+    if (terms->hasNext()) port = nullptr;  // the wire goes on through the child
     delete pins;
     delete terms;
     if (!port) return;
@@ -379,7 +389,7 @@ BufferedNet BufferEditor::readNet(sta::Vertex* driver) const {
   if (!root || parasitics_->includesPinCaps(rc) ||
       network_->drivers(parasitics_->net(rc))->size() > 1)
     return {};
-  BufferedNet net{.net = const_cast<sta::Net*>(parasitics_->net(rc))};
+  BufferedNet net{.net = topNet(network_, parasitics_->net(rc))};
 
   // Walk the tree out from the driver
   sta::ParasiticNodeResistorMap touching =
@@ -459,10 +469,12 @@ std::vector<sta::Instance*> BufferEditor::insert(const BufferedNet& net) {
     ohms += node.ohms;
   }
 
-  // The new RCs replace the old before pins move, which leaves none to patch
+  // The new RCs replace the old before pins move, which leaves none to patch.
+  // OpenSTA looks each up under its highest net.
   std::vector<sta::Parasitic*> part_rcs;
   for (const sta::Net* part_net : part_nets)
-    part_rcs.push_back(parasitics_->makeParasiticNetwork(part_net, false));
+    part_rcs.push_back(parasitics_->makeParasiticNetwork(
+        network_->highestConnectedNet(part_net), false));
   std::vector<sta::ParasiticNode*> rc_nodes;
   // The net punched into each child for each net above it
   std::map<std::pair<sta::Instance*, sta::Net*>, sta::Net*> punched;
@@ -733,7 +745,7 @@ int Silisizer::insertBuffers(const char* workdir, const char* cell_name) {
     std::cerr << "insert_buffers: cannot write " << path << std::endl;
     return -1;
   }
-  file << "Module\tInstance\tCell\tNet\tResistor\tPosition\n";
+  file << "Module\tInstance\tCell\tNet\tResistor\tPosition\tWire\n";
 
   // The planner copies the timer's state, so the graph must exist first
   ensureClkNetwork(cmdMode());
@@ -750,13 +762,16 @@ int Silisizer::insertBuffers(const char* workdir, const char* cell_name) {
     for (const auto& [driver, net] : planner.nets()) {
       if (net.cuts.empty()) continue;
       const std::vector<sta::Instance*> buffers = editor.insert(net);
+      const sta::Net* spef_net = editor.spefNet(net.net);
       for (size_t i = 0; i < buffers.size(); i++) {
         file << reverseOpenSTANaming(
                     network->cellName(network->parent(buffers[i])))
              << "\t" << network->name(buffers[i]) << "\t" << cell->name()
-             << "\t" << network->pathName(editor.spefNet(net.net)) << "\t"
+             << "\t" << network->pathName(spef_net) << "\t"
              << net.nodes[net.cuts[i]].resistor << "\t"
-             << editor.position(buffers[i]) << "\n";
+             << editor.position(buffers[i]) << "\t"
+             << network->pathName(network->highestConnectedNet(spef_net))
+             << "\n";
       }
       count += buffers.size();
     }

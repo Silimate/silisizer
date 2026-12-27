@@ -4,7 +4,7 @@ source load.tcl
 
 set workdir [file normalize [file join [pwd] work_insert_buffers]]
 set tsv [file join $workdir data inserted_buffers.tsv]
-set header "Module\tInstance\tCell\tNet\tResistor\tPosition"
+set header "Module\tInstance\tCell\tNet\tResistor\tPosition\tWire"
 set failures {}
 
 proc check {passed what} {
@@ -59,6 +59,10 @@ proc same_arrivals {a b} {
     return 1
 }
 
+proc slacks {pins} {
+    return [lmap pin $pins { get_property [get_pins $pin] slack_max }]
+}
+
 # Insert buffers in weak.v's design, with these output delays on y and z
 proc insert_weak {verilog spef y_delay z_delay} {
     sta::clear_sta
@@ -81,9 +85,9 @@ check [expr {[get_cells -quiet tbuf_*] eq ""}] "an unwritable work directory sho
 check [expr {[sta::worst_slack_cmd max] < -1e-10}] "the design should fail first"
 check [expr {[sta::insert_buffers $workdir BUF] == 3}] "it should return the number of buffers"
 check [expr {[read_lines $tsv] eq [list $header \
-    "top\ttbuf_0\tBUF\tz\t1\t0.5" \
-    "top\ttbuf_1\tBUF\tz\t2\t0.5" \
-    "top\ttbuf_2\tBUF\tq\t1\t0.5"]}] "buffers kept: [read_lines $tsv]"
+    "top\ttbuf_0\tBUF\tz\t1\t0.5\tz" \
+    "top\ttbuf_1\tBUF\tz\t2\t0.5\tz" \
+    "top\ttbuf_2\tBUF\tq\t1\t0.5\tq"]}] "buffers kept: [read_lines $tsv]"
 check [expr {[get_full_name [get_nets -of_objects [get_pins tbuf_1/Y]]] eq "z"}] \
     "the port should keep its net"
 check [expr {[sta::worst_slack_cmd max] >= 0}] "the design should meet setup"
@@ -167,8 +171,33 @@ set inner_spef [string map {"*D_NET m" "*D_NET w/m" "*D_NET n" "*D_NET w/n" "n:1
                     [read_text weak.spef]]
 insert_weak [write_work inner.v $inner] [write_work inner.spef $inner_spef] -60 126
 check [expr {[read_lines $tsv] eq [list $header \
-    "inner\ttbuf_0\tBUF\tw/m\t1\t0.5" \
-    "inner\ttbuf_1\tBUF\tw/n\t2\t0.5"]}] "buffers in a module: [read_lines $tsv]"
+    "inner\ttbuf_0\tBUF\tw/m\t1\t0.5\tw/m" \
+    "inner\ttbuf_1\tBUF\tw/n\t2\t0.5\tw/n"]}] "buffers in a module: [read_lines $tsv]"
+
+# The wire from r1 goes through c to r2, so it has a net in w/b and one in top, and OpenSTA keeps
+# its RC under the first by name. Either way its buffers go in top and time as in the design flat.
+set flat_verilog "module top (input clk, input a);\n  wire n;\n  DFF r1 (.CK(clk), .D(a), .Q(n));\n"
+append flat_verilog "  DFF r2 (.CK(clk), .D(n));\n  DFF r3 (.CK(clk), .D(n));\nendmodule\n"
+set flat_spef [string map {"w/b/c/" "" "w/b/" ""} [read_text through.spef]]
+sta::clear_sta
+load_design [write_work flat.v $flat_verilog] [write_work flat.spef $flat_spef] 100
+sta::insert_buffers $workdir BUF
+set flat [slacks {r2/D r3/D}]
+foreach {net wire} {x w/b/n  a_n a_n} {
+    sta::clear_sta
+    load_design [write_work through.v [string map "(x) ($net) {wire x} {wire $net}" \
+                                           [read_text through.v]]] \
+        [write_work through.spef [string map [list w/b/n $wire] [read_text through.spef]]] 100
+    sta::insert_buffers $workdir BUF
+    check [expr {[read_lines $tsv] eq [list $header \
+        "top\ttbuf_0\tBUF\t$net\t2\t0.5\t$wire" \
+        "top\ttbuf_1\tBUF\t$net\t3\t0.5\t$wire" \
+        "top\ttbuf_2\tBUF\t$net\t4\t0.5\t$wire" \
+        "top\ttbuf_3\tBUF\t$net\t2\t0.75\t$wire" \
+        "top\ttbuf_4\tBUF\t$net\t4\t0.75\t$wire"]}] "a wire through a module: [read_lines $tsv]"
+    set got [slacks {r2/D w/b/c/r3/D}]
+    check [expr {$got eq $flat}] "a wire through a module, RC under $wire: $got, flat $flat"
+}
 
 # u2 and u4 share a module, which can't get n's buffer for u2 alone; m's still goes in
 set shared [string map {"BUF u2 (.A(n), .Y(x))" "pair u2 (.i(n), .o(x))" \
@@ -230,7 +259,7 @@ append long_spef "*D_NET q 40\n*CONN\n*I r1:Q O\n*I c/u1:A I\n*CAP\n1 r1:Q 20\n2
 sta::clear_sta
 load_design top.v [write_work long.spef $long_spef] 100
 sta::insert_buffers $workdir BUF
-set rows [lmap line [lrange [read_lines $tsv] 1 end] {lrange [split $line "\t"] 3 end}]
+set rows [lmap line [lrange [read_lines $tsv] 1 end] {lrange [split $line "\t"] 3 5}]
 check [expr {$rows eq [list {q 1 0.5} {q 1 0.25} {q 1 0.75} \
     {q 1 0.125} {q 1 0.625} {q 1 0.375} {q 1 0.875}]}] "a long wire: $rows"
 set time [get_property [get_pins c/u1/A] arrival_max_rise]
