@@ -151,6 +151,29 @@ foreach drive {"" "set_drive 1000 [get_ports a]"} {
     check [expr {[sta::worst_slack_cmd max] >= 0}] "a port's net should meet setup, $drive"
 }
 
+# The timing left must match timing the whole design again. The AND's b is too late to fix, so the
+# trim takes a's buffers out. The latch is still open when a arrives, so a is due just then.
+set gate_spef [read_text weak.spef]
+set gate_spef [string range $gate_spef 0 [string first "*D_NET" $gate_spef]-1]
+append gate_spef "*D_NET a 30\n*CONN\n*P a I\n*I u:A I\n*CAP\n1 a 15\n2 u:A 15\n*RES\n" \
+    "1 a u:A 12000\n*END\n"
+foreach {gate b period buffers} {AND b 100 {}  LATCH clk 200 {a:1 a:1}} {
+    set gate_verilog "module top (input clk, input a, input b, output y);\n"
+    append gate_verilog "  wire n;\n  BUF u (.A(a), .Y(n));\n" \
+        "  $gate g (.A(n), .B($b), .Y(y));\nendmodule\n"
+    sta::clear_sta
+    load_design [write_work gate.v $gate_verilog] [write_work gate.spef $gate_spef] $period
+    set_input_delay 900 -clock clk [get_ports b]
+    check [expr {[get_property [get_ports a] slack_max] < 0}] "a should fail before its $gate"
+    sta::insert_buffers $workdir BUF
+    check [expr {[kept] eq $buffers}] "buffers before the $gate: [kept]"
+    set live [slacks {u/A g/A}]
+    sta::delays_invalid
+    foreach x $live y [slacks {u/A g/A}] {
+        check [expr {abs($x - $y) < 0.001}] "after buffering before the $gate: slack $x, not $y"
+    }
+}
+
 # A clock net a cell drives fails with the path it launches, but buffers would move the clock
 set clock_spef [read_text weak.spef]
 set clock_spef [string range $clock_spef 0 [string first "*D_NET" $clock_spef]-1]
