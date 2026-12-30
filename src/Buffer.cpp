@@ -591,9 +591,6 @@ class BufferPlanner : public sta::RequiredVisitor {
     sta::VertexIterator vertices(graph_);
     while (vertices.hasNext()) {
       sta::Vertex* vertex = vertices.next();
-      // An open latch is due when its data arrives, which may still change
-      if (trim && network_->isLatchData(vertex->pin()))
-        search_->requiredInvalid(vertex);
       const double slack = worstSlack(vertex);
       if (slack < 0) late_slack_[vertex] = slack;
       // The trim also revisits walk 1's nets, which may no longer be late
@@ -626,7 +623,6 @@ class BufferPlanner : public sta::RequiredVisitor {
                           TIME_ROUNDING);
     }
     search_->requiredIterator()->enqueueFanin(vertex);
-    search_->requiredInvalid(vertex);  // so the timer redoes it later
   }
 
   sta::VertexPathIterator latePaths(sta::Vertex* vertex) const {
@@ -762,9 +758,13 @@ int Silisizer::insertBuffers(const char* workdir, const char* cell_name) {
     planner.walk(false);
     planner.walk(true);
 
+    // Covers due times the trim moved and changes OpenSTA misses, as at latches
+    for (sta::Vertex* endpoint : endpoints()) delaysInvalidFrom(endpoint);
     for (const auto& [driver, net] : planner.nets()) {
-      // The timer still has the plan's wire delays
+      // The timer still has the plan's wire delays and the arrivals they gave
       delaysInvalidFrom(graph()->vertex(driver));
+      for (const auto& [edge, n] : net.loads)
+        search()->arrivalInvalid(edge->to(graph()));
       if (net.cuts.empty()) continue;
       const std::vector<sta::Instance*> buffers = editor.insert(net);
       const sta::Net* spef_net = editor.spefNet(net.net);

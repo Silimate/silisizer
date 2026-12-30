@@ -2,6 +2,10 @@ library (insert_buffers) {
   delay_model : table_lookup;
   time_unit : "1ps";
   capacitive_load_unit (1, ff);
+  lu_table_template (by_load) {
+    variable_1 : total_output_net_capacitance;
+    index_1 ("0, 100");
+  }
   cell (BUF) {
     pin (A) { direction : input; capacitance : 0.5; }
     pin (Y) {
@@ -52,8 +56,8 @@ library (insert_buffers) {
       timing () {
         related_pin : "A";
         timing_sense : positive_unate;
-        cell_rise (scalar) { values ("10"); }
-        cell_fall (scalar) { values ("11"); }
+        cell_rise (by_load) { values ("10, 110"); }
+        cell_fall (by_load) { values ("11, 111"); }
         rise_transition (scalar) { values ("0"); }
         fall_transition (scalar) { values ("0"); }
       }
