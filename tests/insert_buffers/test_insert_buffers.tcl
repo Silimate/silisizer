@@ -151,6 +151,35 @@ foreach drive {"" "set_drive 1000 [get_ports a]"} {
     check [expr {[sta::worst_slack_cmd max] >= 0}] "a port's net should meet setup, $drive"
 }
 
+# The timing left must match timing the whole design again. The AND's b is too late to fix, so the
+# trim takes a's buffers out, and n's leave w its assigned delay. The latch's own delay follows the
+# load n's buffers take off it, and the data check makes u/A due just before v switches.
+set gate_spef [read_text weak.spef]
+set gate_spef [string range $gate_spef 0 [string first "*D_NET" $gate_spef]-1]
+append gate_spef "*D_NET a 30\n*CONN\n*P a I\n*I u:A I\n*CAP\n1 a 15\n2 u:A 15\n*RES\n" \
+    "1 a u:A 12000\n*END\n\n*D_NET n 31\n*CONN\n*I g:Y O\n*I v:A I\n*I w:A I\n*CAP\n1 g:Y 1\n" \
+    "2 v:A 28\n3 w:A 2\n*RES\n1 g:Y w:A 100\n2 w:A v:A 12000\n*END\n"
+foreach {gate b period constraint buffers} {
+    AND b 100 "set_assigned_delay -net 40 -from g/Y -to w/A" {n:2 n:2 n:2 n:2}
+    LATCH clk 300 "set_data_check -from v/Y -to u/A -setup 5" {n:2 n:2}
+} {
+    set gate_verilog "module top (input clk, input a, input b, output y, output z);\n"
+    append gate_verilog "  wire m, n;\n  BUF u (.A(a), .Y(m));\n" \
+        "  $gate g (.A(m), .B($b), .Y(n));\n  BUF v (.A(n), .Y(y));\n  BUF w (.A(n), .Y(z));\n" \
+        "endmodule\n"
+    sta::clear_sta
+    load_design [write_work gate.v $gate_verilog] [write_work gate.spef $gate_spef] $period
+    set_input_delay 900 -clock clk [get_ports b]
+    eval $constraint
+    sta::insert_buffers $workdir BUF
+    check [expr {[kept] eq $buffers}] "buffers around the $gate: [kept]"
+    set live [slacks {u/A g/Y w/A}]
+    sta::delays_invalid
+    foreach pin {u/A g/Y w/A} x $live y [slacks {u/A g/Y w/A}] {
+        check [expr {abs($x - $y) < 0.001}] "$pin around the $gate: slack $x, not $y"
+    }
+}
+
 # A clock net a cell drives fails with the path it launches, but buffers would move the clock
 set clock_spef [read_text weak.spef]
 set clock_spef [string range $clock_spef 0 [string first "*D_NET" $clock_spef]-1]

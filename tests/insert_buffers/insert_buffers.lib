@@ -2,6 +2,10 @@ library (insert_buffers) {
   delay_model : table_lookup;
   time_unit : "1ps";
   capacitive_load_unit (1, ff);
+  lu_table_template (by_load) {
+    variable_1 : total_output_net_capacitance;
+    index_1 ("0, 100");
+  }
   cell (BUF) {
     pin (A) { direction : input; capacitance : 0.5; }
     pin (Y) {
@@ -12,6 +16,56 @@ library (insert_buffers) {
         timing_sense : positive_unate;
         cell_rise (scalar) { values ("10"); }
         cell_fall (scalar) { values ("11"); }
+        rise_transition (scalar) { values ("0"); }
+        fall_transition (scalar) { values ("0"); }
+      }
+    }
+  }
+  cell (AND) {
+    pin (A) { direction : input; capacitance : 0.5; }
+    pin (B) { direction : input; capacitance : 0.5; }
+    pin (Y) {
+      direction : output;
+      function : "A B";
+      timing () {
+        related_pin : "A B";
+        timing_sense : positive_unate;
+        cell_rise (scalar) { values ("10"); }
+        cell_fall (scalar) { values ("11"); }
+        rise_transition (scalar) { values ("0"); }
+        fall_transition (scalar) { values ("0"); }
+      }
+    }
+  }
+  cell (LATCH) {
+    latch (IQ, IQN) { enable : "B"; data_in : "A"; }
+    pin (A) {
+      direction : input;
+      capacitance : 0.5;
+      timing () {
+        related_pin : "B";
+        timing_type : setup_falling;
+        rise_constraint (scalar) { values ("5"); }
+        fall_constraint (scalar) { values ("5"); }
+      }
+    }
+    pin (B) { direction : input; clock : true; capacitance : 0.5; }
+    pin (Y) {
+      direction : output;
+      function : "IQ";
+      timing () {
+        related_pin : "A";
+        timing_sense : positive_unate;
+        cell_rise (by_load) { values ("10, 110"); }
+        cell_fall (by_load) { values ("11, 111"); }
+        rise_transition (scalar) { values ("0"); }
+        fall_transition (scalar) { values ("0"); }
+      }
+      timing () {
+        related_pin : "B";
+        timing_type : rising_edge;
+        cell_rise (scalar) { values ("20"); }
+        cell_fall (scalar) { values ("20"); }
         rise_transition (scalar) { values ("0"); }
         fall_transition (scalar) { values ("0"); }
       }

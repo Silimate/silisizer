@@ -758,7 +758,13 @@ int Silisizer::insertBuffers(const char* workdir, const char* cell_name) {
     planner.walk(false);
     planner.walk(true);
 
+    // Covers due times the trim moved and changes OpenSTA misses, as at latches
+    for (sta::Vertex* endpoint : endpoints()) delaysInvalidFrom(endpoint);
     for (const auto& [driver, net] : planner.nets()) {
+      // The timer still has the plan's wire delays and the arrivals they gave
+      delaysInvalidFrom(graph()->vertex(driver));
+      for (const auto& [edge, n] : net.loads)
+        search()->arrivalInvalid(edge->to(graph()));
       if (net.cuts.empty()) continue;
       const std::vector<sta::Instance*> buffers = editor.insert(net);
       const sta::Net* spef_net = editor.spefNet(net.net);
@@ -774,8 +780,6 @@ int Silisizer::insertBuffers(const char* workdir, const char* cell_name) {
       }
       count += buffers.size();
     }
-    // The timer still has the plan's delays, arrivals and required times
-    delaysInvalid();
   } while (count > last_count);
   std::cout << "Inserted " << count << " buffers" << std::endl;
   file.close();
